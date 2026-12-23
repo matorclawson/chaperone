@@ -1,0 +1,80 @@
+//! `chaperone run`, end to end.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("chaperone-{}-run-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("chaperone.yaml"),
+            "version: 1\ntools:\n  ok:\n    mode: allow-write\n  no:\n    mode: deny\n  rehearse:\n    mode: dry-run\n",
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn run(&self, tool: &str, extra: &[&str], script: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["run", "--tool", tool, "--policy"])
+            .arg(self.0.join("chaperone.yaml"))
+            .arg("--receipts")
+            .arg(self.0.join("receipts.jsonl"))
+            .args(extra)
+            .args(["--", "/bin/sh", "-c", script])
+            .current_dir(&self.0)
+            .output()
+            .unwrap()
+    }
+
+    fn receipts(&self) -> u64 {
+        chaperone_core::receipt::verify(&self.0.join("receipts.jsonl"))
+            .unwrap()
+            .count
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn output_is_redacted_and_the_exit_code_kept() {
+    let dir = Dir::new("redact");
+    let out = dir.run("ok", &[], "echo password=hunter2; echo oops >&2; exit 3");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        !stdout.contains("hunter2") && stdout.contains("REDACTED"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8(out.stderr).unwrap().contains("oops"));
+    assert_eq!(dir.receipts(), 2);
+}
+
+#[test]
+fn refused_and_rehearsed_commands_do_not_run() {
+    let dir = Dir::new("refuse");
+    let denied = dir.run("no", &[], "touch ran");
+    assert_eq!(denied.status.code(), Some(126));
+    let rehearsed = dir.run("rehearse", &[], "touch ran");
+    assert_eq!(rehearsed.status.code(), Some(0));
+    assert!(!dir.0.join("ran").exists());
+    assert_eq!(dir.receipts(), 2);
+}
+
+#[test]
+fn a_slow_command_is_stopped_and_recorded() {
+    let dir = Dir::new("slow");
+    let started = std::time::Instant::now();
+    let out = dir.run("ok", &["--timeout", "1"], "exec sleep 30");
+    assert_eq!(out.status.code(), Some(124));
+    assert!(started.elapsed().as_secs() < 10);
+    assert_eq!(dir.receipts(), 2);
+}

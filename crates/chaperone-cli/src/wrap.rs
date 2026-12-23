@@ -92,7 +92,7 @@ fn scrub_log(from: impl Read + std::marker::Send + 'static) -> Receiver<()> {
 /// Asks on the controlling terminal; stdin and stdout belong to the protocol.
 /// With no terminal, every answer is no.
 #[derive(Default)]
-struct Terminal {
+pub(crate) struct Terminal {
     tty: Option<(File, Receiver<String>)>,
 }
 
@@ -147,7 +147,7 @@ fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME is not set".into())
 }
 
-fn default_policy() -> Result<PathBuf, String> {
+pub(crate) fn default_policy() -> Result<PathBuf, String> {
     let dir = if cfg!(target_os = "macos") {
         "Library/Application Support/ac.zeo/chaperone"
     } else {
@@ -157,7 +157,7 @@ fn default_policy() -> Result<PathBuf, String> {
 }
 
 /// One log per run: a log has one writer at a time.
-fn default_receipts() -> Result<PathBuf, String> {
+pub(crate) fn default_receipts() -> Result<PathBuf, String> {
     let dir = home()?.join(if cfg!(target_os = "macos") {
         "Library/Logs/ac.zeo/chaperone"
     } else {

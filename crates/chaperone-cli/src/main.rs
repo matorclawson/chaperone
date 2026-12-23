@@ -1,4 +1,5 @@
 mod queue;
+mod run;
 mod wrap;
 
 use std::io::{Read, Write};
@@ -10,6 +11,8 @@ use chaperone_core::{policy, receipt, scrub};
 const USAGE: &str = "usage:
   chaperone wrap-mcp [--policy FILE] [--receipts FILE] [--pass-media]
                      [--pass-server-stderr] -- <mcp server command>
+  chaperone run --tool NAME [--policy FILE] [--receipts FILE]
+                [--timeout SECONDS] -- <command>
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
@@ -32,10 +35,11 @@ fn scrub_stdin(max: usize) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn run(args: &[&str]) -> Result<(), String> {
+fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
     match args {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
+        ["run", rest @ ..] => return run::run(rest, USAGE),
         ["policy", "check", path] => {
             let p = policy::Policy::load(Path::new(path)).map_err(|e| e.to_string())?;
             println!("ok: {} tool rule(s)", p.tool_count());
@@ -48,7 +52,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["scrub", "--max-bytes", n] => scrub_stdin(n.parse().map_err(|_| USAGE.to_string())?)?,
         _ => return Err(USAGE.into()),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -57,8 +61,8 @@ fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+    match dispatch(&args) {
+        Ok(code) => code,
         Err(message) => {
             eprintln!("{message}");
             ExitCode::from(2)

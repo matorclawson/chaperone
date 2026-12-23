@@ -11,6 +11,14 @@ approval card are later milestones.
 chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server
 ```
 
+`run` puts the same gate in front of one command, such as a skill's script.
+The policy names it by `--tool`; the command line is what is approved and
+hashed into the receipts. Its output is redacted and capped.
+
+```sh
+chaperone run --tool send_report --policy chaperone.yaml -- ./scripts/send.sh
+```
+
 | Crate | Contents |
 | --- | --- |
 | `chaperone-core` | policy gate, secret scrubber, receipt chain |
@@ -41,6 +49,9 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
   pass `--pass-media`. The server's stderr is redacted line by line unless you
   pass `--pass-server-stderr`. A list's `nextCursor` is returned unchanged.
 - Only stdio MCP is handled, not HTTP.
+- `run` gives the command no stdin, reads its output as UTF-8 and prints it
+  after it ends. On timeout it kills the command itself; processes the command
+  started may keep running. It has no memory ceiling.
 - Redacting by field name can change the type of a value (a numeric `tokens`
   field becomes a string).
 - The loop breaker forgets its counts when the proxy restarts. It caps repeats;
