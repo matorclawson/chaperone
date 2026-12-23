@@ -84,6 +84,25 @@ Three sequential runs against merged M1 release build `83989bbb050c6a00cb1a2ee9d
 
 Serial p50 ranged from 7.95 to 8.22 ms, within the M1 target on this host. At 32 in flight, the median throughput was 123.29 calls/s. Meeting the M2 gate at that window would require more than eight times that throughput.
 
+### Group-commit review benchmark
+
+Three sequential runs per revision on the same Apple M4 Pro (macOS 27.2.1, arm64, APFS) issued 200 calls per window. The harness verified 400 receipts in every proxied case. Both revisions passed `make verify`, including the forwarded-size regression test added in `7d9524a`. GitHub listed `f2b7fda` as the PR head at measurement time. The follow-up `7d9524a` budgets batches using the size of encoded messages. [PR #7](https://github.com/rodriveracom/chaperone/pull/7)
+
+| Revision | In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s | Amortized ms/call (range) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `f2b7fda` | 1 | 15.99 | 24.97 | 33.25 | 55.93 | 17.879 (14.395–24.119) |
+| `f2b7fda` | 8 | 17.98 | 36.53 | 36.81 | 390.99 | 2.558 (2.216–3.655) |
+| `f2b7fda` | 32 | 30.34 | 40.35 | 40.38 | 963.86 | 1.038 (0.911–1.634) |
+| `f2b7fda` | 64 | 50.80 | 74.37 | 74.37 | 1,165.26 | 0.858 (0.801–1.162) |
+| `7d9524a` | 1 | 14.98 | 19.99 | 23.00 | 65.88 | 15.179 (13.975–17.054) |
+| `7d9524a` | 8 | 15.96 | 21.91 | 26.84 | 458.25 | 2.182 (1.961–2.184) |
+| `7d9524a` | 32 | 28.71 | 38.63 | 38.78 | 1,103.84 | 0.906 (0.885–1.117) |
+| `7d9524a` | 64 | 56.67 | 77.31 | 77.33 | 1,180.15 | 0.847 (0.843–1.664) |
+
+Each row gives medians across three runs. The PR head met the throughput gate in one of three runs at 32 in flight and two of three at 64. The follow-up met the gate in two of three runs at each window.
+
+Serial p50 exceeded 10 ms throughout these runs. A fresh serial-only control on merged M1 `83989bb` also exceeded 10 ms in all three runs, with a median p50 of 13.96 ms and a range of 10.02–14.83 ms. The earlier M1 measurements above were faster, so the serial comparison needs a fresh run alongside the next candidate.
+
 ## Delivery order
 
 1. Define the concurrent benchmark workload and select the challenge library. Land the M1 durability and queue fixes.
