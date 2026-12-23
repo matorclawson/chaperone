@@ -62,13 +62,15 @@ python3 benchmarks/wrap_mcp.py --binary /path/to/chaperone --revision CANDIDATE_
 
 The default run sends 200 calls each at windows of 1, 8 and 32, both directly to the local echo tool and through the proxy. Each case excludes process startup and initialization from latency, checks every response, and verifies that the proxy log contains two receipts per call. The report includes client-visible latency percentiles, completed calls per second and amortized milliseconds per call. The amortized metric divides the elapsed time from the start of the workload to the final response by the completed call count. Run it several times on the same host and filesystem to compare candidate commits. The group-commit implementation still needs to report its batch sizes and sync timings.
 
-One macOS arm64/APFS run against release build `a7a4cd1` produced the following proxied baseline. Each case verified 400 receipts. The Linux arm64 container smoke run also verified every receipt, with 32 calls per case.
+Three sequential runs against merged M1 release build `83989bbb050c6a00cb1a2ee9db2e5808406447e8` on an Apple M4 Pro (macOS 27.2.1, arm64, APFS) each sent 200 calls per window. All nine proxied cases verified 400 receipts apiece. The table reports the median of the three runs for each metric, with the observed throughput range in parentheses. Latency percentiles were calculated per run.
 
 | In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s | Amortized ms/call |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 7.92 | 10.36 | 15.86 | 121.4 | 8.24 |
-| 8 | 60.77 | 93.22 | 96.89 | 117.9 | 8.48 |
-| 32 | 246.98 | 271.89 | 273.91 | 125.1 | 8.00 |
+| 1 | 7.97 | 14.11 | 17.27 | 107.05 (106.38–121.82) | 9.34 |
+| 8 | 64.85 | 70.94 | 74.98 | 121.62 (104.61–123.65) | 8.22 |
+| 32 | 258.77 | 269.82 | 271.87 | 123.29 (114.87–123.65) | 8.11 |
+
+Serial p50 ranged from 7.95 to 8.22 ms, within the M1 target on this host. At 32 in flight, the median throughput was 123.29 calls/s. Meeting the M2 gate at that window would require more than eight times that throughput.
 
 ## Delivery order
 
