@@ -137,17 +137,32 @@ def main():
     for page in pages:
         check(page, zeocore + "revolut.transaction-page.schema.json")
 
+    # The same observation may use a different offset and spell an absent field as null.
+    offset = datetime.timezone(datetime.timedelta(hours=1))
+    replay = {
+        **pages[-1],
+        "transactions": [
+            {**tx, "updated_at": instant(tx["updated_at"]).astimezone(offset).isoformat(), "reference": None}
+            for tx in pages[-1]["transactions"]
+        ],
+    }
+    check(replay, zeocore + "revolut.transaction-page.schema.json")
+
+    def projection(transactions):
+        return [(tx["id"], tx["state"], instant(tx["updated_at"])) for tx in transactions]
+
     expected = load(pack + "expected.json")
-    for order in [*itertools.permutations(pages), pages + pages]:
+    expected_transactions = projection(expected["transactions"])
+    for order in [*itertools.permutations(pages), pages + pages, [replay, *pages], [*pages, replay]]:
         merged = merge(order)
-        got = [{k: t[k] for k in ("id", "state", "updated_at")} for t in merged]
-        assert got == expected["transactions"], "merge result differs"
-    totals = {}
-    for tx in merged:
-        if tx["state"] == "completed":
-            for leg in tx["legs"]:
-                totals[leg["currency"]] = totals.get(leg["currency"], 0) + decimal.Decimal(leg["amount"])
-    assert {k: str(v) for k, v in totals.items()} == expected["completed_leg_totals"]
+        assert projection(merged) == expected_transactions, "merge result differs"
+        totals = {}
+        for tx in merged:
+            if tx["state"] == "completed":
+                for leg in tx["legs"]:
+                    currency = leg["currency"]
+                    totals[currency] = totals.get(currency, 0) + decimal.Decimal(leg["amount"])
+        assert {k: str(v) for k, v in totals.items()} == expected["completed_leg_totals"], "leg totals differ"
 
     conflict = load(pack + "conflict-page.json")
     check(conflict, zeocore + "revolut.transaction-page.schema.json")

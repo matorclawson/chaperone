@@ -21,5 +21,7 @@ and must end with `fixtures/expected.json`:
 5. `completed_leg_totals` sums `legs[].amount` of completed transactions per
    currency. It is an import check, not an account balance: `fee` is not applied.
 
-`make contracts` checks these files. Card vectors are in
+`make contracts` checks the merged transactions and decimal totals for every
+page order and for replays. It also replays the last page with an equivalent
+timestamp offset and explicit null references. Card vectors are in
 `contracts/chaperone-v1/fixtures/cards/`.
