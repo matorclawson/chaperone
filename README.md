@@ -46,6 +46,11 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 - The loop breaker forgets its counts when the proxy restarts. It caps repeats;
   it does not return an earlier result for the same key.
 - A receipt is synced to disk before and after each allowed call.
+  Calls that are waiting together share a sync. The cost follows the disk's
+  sync time. On the measured macOS disk, with a sync of about 4 ms, it was
+  under 1 ms per call with 32 or 64 in flight, about 1.0 to 1.2 ms with 8, and
+  about 8 to 9 ms for a lone call, which pays for two syncs itself. On a busy
+  machine syncs were slower and these figures were often exceeded.
 - A receipt chain detects edits inside the log. Detecting a cut-off tail or a
   full rewrite needs the head hash kept somewhere else.
 - The receipt writer targets macOS and Linux.

@@ -241,6 +241,7 @@ pub struct ReceiptWriter {
     file: File,
     head: Head,
     poisoned: bool,
+    uncommitted: bool,
 }
 
 impl ReceiptWriter {
@@ -264,6 +265,7 @@ impl ReceiptWriter {
             file,
             head,
             poisoned: false,
+            uncommitted: false,
         })
     }
 
@@ -271,9 +273,38 @@ impl ReceiptWriter {
         &self.head
     }
 
+    /// Whether some appended receipt may not be on disk yet.
+    pub fn uncommitted(&self) -> bool {
+        self.uncommitted
+    }
+
+    /// Syncs every receipt appended so far. Until this returns `Ok`, nothing
+    /// that depends on them may happen.
+    pub fn commit(&mut self) -> Result<(), ReceiptError> {
+        if self.poisoned {
+            return Err(ReceiptError::Poisoned);
+        }
+        if self.uncommitted {
+            if let Err(e) = self.file.sync_data() {
+                self.poisoned = true;
+                return Err(e.into());
+            }
+            self.uncommitted = false;
+        }
+        Ok(())
+    }
+
     /// Appends and syncs one receipt. If this fails for an allowed call, the
     /// caller must not report success.
     pub fn append(&mut self, event: &Event<'_>) -> Result<Head, ReceiptError> {
+        let head = self.append_deferred(event)?;
+        self.commit()?;
+        Ok(head)
+    }
+
+    /// Appends without syncing, so that one [`commit`](Self::commit) can
+    /// cover many receipts.
+    pub fn append_deferred(&mut self, event: &Event<'_>) -> Result<Head, ReceiptError> {
         if self.poisoned {
             return Err(ReceiptError::Poisoned);
         }
@@ -310,14 +341,11 @@ impl ReceiptWriter {
         let mut line = json::encode(&obj);
         line.push('\n');
 
-        let written = self
-            .file
-            .write_all(line.as_bytes())
-            .and_then(|()| self.file.sync_data());
-        if let Err(e) = written {
+        if let Err(e) = self.file.write_all(line.as_bytes()) {
             self.poisoned = true;
             return Err(e.into());
         }
+        self.uncommitted = true;
         self.head = Head {
             count: self.head.count + 1,
             sha256: hash,
