@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::policy::Policy;
 use chaperone_core::proxy::{Gate, Send};
 use chaperone_core::receipt::ReceiptWriter;
+use chaperone_core::scrub;
 use chaperone_core::value::Json;
 
 use crate::wrap::{default_policy, default_receipts, Terminal};
@@ -110,12 +111,45 @@ fn text(content: &str) -> Json {
     Json::object([("type", Json::str("text")), ("text", Json::str(content))])
 }
 
-/// The text blocks of the gate's reply, whether it reports a failure, and
-/// whether it is the gate's own message rather than the command's output.
-fn blocks(sends: &[Send]) -> (Vec<String>, bool, bool) {
+fn result(stdout: &str, stderr: &str, failed: bool) -> Json {
+    Json::object([
+        ("content", Json::Array(vec![text(stdout), text(stderr)])),
+        ("isError", Json::Bool(failed)),
+    ])
+}
+
+/// The command's result, redacted and then cut so that both streams together
+/// fit under the output ceiling. The gate can then pass it on as two blocks.
+/// A stream that needs less than half the room leaves the rest to the other.
+fn fitted(ran: &Ran, max: usize) -> Json {
+    let failed = ran.code != 0;
+    let (out, err) = (scrub::redact(&ran.stdout), scrub::redact(&ran.stderr));
+    let mut room = max.saturating_sub(result("", "", failed).encode().len());
+    let mut body = result(&out, &err, failed);
+    loop {
+        let over = body.encode().len().saturating_sub(max);
+        if over == 0 {
+            return body;
+        }
+        let for_err = err
+            .len()
+            .min((room / 2).max(room.saturating_sub(out.len())));
+        // Redacted once more, as the gate will, so that the size is the same.
+        let cut = |stream: &str, to| scrub::redact(&scrub::scrub(stream, to));
+        body = result(&cut(&out, room - for_err), &cut(&err, for_err), failed);
+        if room == 0 {
+            // The ceiling is too small even for this; the gate will refuse it.
+            return body;
+        }
+        // Escaping adds bytes, so shrink by what is over.
+        room = room.saturating_sub(body.encode().len().saturating_sub(max));
+    }
+}
+
+/// The text blocks of the gate's reply, and whether it reports a failure.
+fn blocks(sends: &[Send]) -> (Vec<String>, bool) {
     let mut texts = Vec::new();
     let mut failed = false;
-    let mut own = false;
     for send in sends {
         let Send::Client(line) = send else { continue };
         let Some(reply) = Json::parse(line) else {
@@ -128,7 +162,6 @@ fn blocks(sends: &[Send]) -> (Vec<String>, bool, bool) {
         {
             texts.push(message.to_string());
             failed = true;
-            own = true;
         }
         let Some(result) = reply.get("result") else {
             continue;
@@ -143,9 +176,16 @@ fn blocks(sends: &[Send]) -> (Vec<String>, bool, bool) {
             );
         }
     }
-    // The other message of its own that the gate sends after a call ran.
-    own |= matches!(texts.as_slice(), [only] if only.starts_with("the call ran, but "));
-    (texts, failed, own)
+    (texts, failed)
+}
+
+/// What goes to stdout and to stderr after a command ran. Two blocks are its
+/// two streams. Anything else is the gate speaking in place of the output.
+fn route(texts: &[String]) -> (&str, String) {
+    match texts {
+        [stdout, stderr] => (stdout, stderr.clone()),
+        other => ("", other.iter().map(|m| format!("{m}\n")).collect()),
+    }
 }
 
 fn show(to: &mut impl Write, content: &str) -> Result<(), String> {
@@ -197,6 +237,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     };
     let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
+    let max_output = policy.for_tool(tool).max_output_bytes;
     let mut gate = Gate::new(policy, writer, Terminal::default());
 
     let argv = Json::Array(command.iter().map(|a| Json::str(*a)).collect());
@@ -220,35 +261,18 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         let response = Json::object([
             ("jsonrpc", Json::str("2.0")),
             ("id", Json::Number("1".into())),
-            (
-                "result",
-                Json::object([
-                    (
-                        "content",
-                        Json::Array(vec![text(&ran.stdout), text(&ran.stderr)]),
-                    ),
-                    ("isError", Json::Bool(ran.code != 0)),
-                ]),
-            ),
+            ("result", fitted(&ran, max_output)),
         ]);
         (gate.from_server(&response.encode()), ran.code)
     } else {
         (sends, REFUSED)
     };
 
-    let (texts, failed, own) = blocks(&sends);
+    let (texts, failed) = blocks(&sends);
     if allowed {
-        match texts.as_slice() {
-            // Truncated output is also one block, so ask whose it is.
-            [message] if own => show(&mut std::io::stderr(), message)?,
-            [stdout, rest @ ..] => {
-                show(&mut std::io::stdout(), stdout)?;
-                if let Some(stderr) = rest.first() {
-                    show(&mut std::io::stderr(), stderr)?;
-                }
-            }
-            [] => {}
-        }
+        let (stdout, stderr) = route(&texts);
+        show(&mut std::io::stdout(), stdout)?;
+        show(&mut std::io::stderr(), &stderr)?;
         // The gate can fail a call that the command itself completed.
         let code = if failed && code == 0 { 1 } else { code };
         return Ok(ExitCode::from(code));
@@ -258,4 +282,22 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     }
     // A dry run is answered without running and is not a failure.
     Ok(ExitCode::from(if failed { code } else { 0 }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{blocks, route, Send};
+
+    #[test]
+    fn a_receipt_failure_reply_goes_to_stderr() {
+        let response = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":["#,
+            r#"{"type":"text","text":"chaperone: the call ran, but could not write the receipt"}"#,
+            r#"],"isError":true}}"#,
+        );
+        let (texts, failed) = blocks(&[Send::Client(response.into())]);
+        assert!(failed);
+        let (stdout, stderr) = route(&texts);
+        assert!(stdout.is_empty() && stderr.contains("receipt"), "{stderr}");
+    }
 }

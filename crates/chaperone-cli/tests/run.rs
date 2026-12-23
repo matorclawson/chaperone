@@ -117,3 +117,33 @@ fn truncated_output_of_a_failed_command_stays_on_stdout() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("line"), "{stdout}");
 }
+
+#[test]
+fn truncation_keeps_the_two_streams_apart() {
+    let dir = Dir::new("streams");
+    std::fs::write(
+        dir.0.join("chaperone.yaml"),
+        "version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: 500\n",
+    )
+    .unwrap();
+    let noisy = "i=0; while [ $i -lt 100 ]; do echo 'password=hunter2 \"note\"'; i=$((i+1)); done";
+    let out = dir.run("ok", &[], &format!("echo data; {{ {noisy}; }} >&2"));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "data\n");
+    assert!(
+        stderr.contains("note") && !stderr.contains("hunter2"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("\"content\""), "{stderr}");
+    assert!(stderr.len() < 700, "{}", stderr.len());
+
+    let out = dir.run("ok", &[], &format!("{noisy}; echo oops >&2"));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("note") && !stdout.contains("oops"),
+        "{stdout}"
+    );
+    assert!(stdout.len() < 500, "{}", stdout.len());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("oops\n"));
+}
