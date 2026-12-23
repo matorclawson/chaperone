@@ -1,6 +1,6 @@
-.PHONY: verify fmt-check lint test contracts no-deps
+.PHONY: verify fmt-check lint test contracts no-deps bindings
 
-verify: fmt-check lint test contracts no-deps
+verify: fmt-check lint test contracts no-deps bindings
 
 fmt-check:
 	cargo fmt --all --check
@@ -18,3 +18,9 @@ contracts:
 # The only packages in the lockfile are the three workspace crates.
 no-deps:
 	test "$$(grep -c '^name = ' Cargo.lock)" -eq 3
+
+# The wrappers, against the binary built from this tree.
+bindings:
+	cargo build --locked --offline -p chaperone-cli
+	CHAPERONE_BIN="$(CURDIR)/target/debug/chaperone" PYTHONPATH=bindings/python python3 -B -m unittest discover -s bindings/python/tests
+	CHAPERONE_BIN="$(CURDIR)/target/debug/chaperone" node --test bindings/js/test/index.test.js
