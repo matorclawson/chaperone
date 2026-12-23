@@ -1,0 +1,21 @@
+[
+  {
+    "schema": "chaperone.intervention-card/v1",
+    "attempt_id": "00000000-0000-4000-8000-000000000003",
+    "tool": "bench_echo",
+    "summary": "Run the synthetic echo tool for sample 2.",
+    "dry_run_diff": "Would return the sample number.",
+    "risk_class": "low",
+    "idempotency_key": "0a0076e347376575253ac45c0a30853a668dabeee65ebef47caa5f4ba82f5d7b",
+    "expires_at": "2026-12-23T18:56:04Z",
+    "challenge": "fixture-challenge-never-issued",
+    "can_edit": false
+  },
+  {
+    "schema": "chaperone.result-card/v1",
+    "attempt_id": "00000000-0000-4000-8000-000000000002",
+    "receipt_sha256": "d20cbe270d91c03ceeb4a93b26549cba7ab1703e68949a5572ec6a3f1cbd6c82",
+    "outcome": "completed",
+    "summary": "The synthetic echo tool returned sample 1."
+  }
+]
