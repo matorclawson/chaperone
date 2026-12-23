@@ -80,6 +80,23 @@ fn a_gate_error_after_execution_is_only_on_stderr() {
 }
 
 #[test]
+fn truncation_without_two_streams_is_a_delivery_failure() {
+    let dir = Dir::new("tiny-ceiling");
+    std::fs::write(
+        dir.0.join("chaperone.yaml"),
+        "version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: 75\n",
+    )
+    .unwrap();
+    let out = dir.run("ok", &[], "printf 'command output'");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("could not deliver both command output streams"));
+    assert_eq!(dir.receipts(), 2);
+}
+
+#[test]
 fn refused_and_rehearsed_commands_do_not_run() {
     let dir = Dir::new("refuse");
     let denied = dir.run("no", &[], "touch ran");

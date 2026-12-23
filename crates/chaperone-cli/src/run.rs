@@ -138,7 +138,7 @@ fn fitted(ran: &Ran, max: usize) -> Json {
         let cut = |stream: &str, to| scrub::redact(&scrub::scrub(stream, to));
         body = result(&cut(&out, room - for_err), &cut(&err, for_err), failed);
         if room == 0 {
-            // The ceiling is too small even for this; the gate will refuse it.
+            // The ceiling is too small for both blocks; the gate will apply its fallback.
             return body;
         }
         // Escaping adds bytes, so shrink by what is over.
@@ -270,11 +270,23 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
 
     let (texts, failed) = blocks(&sends);
     if allowed {
-        let (stdout, stderr) = route(&texts);
+        let delivered = texts.len() == 2;
+        let (stdout, stderr) = if delivered || failed {
+            route(&texts)
+        } else {
+            (
+                "",
+                "chaperone: could not deliver both command output streams\n".into(),
+            )
+        };
         show(&mut std::io::stdout(), stdout)?;
         show(&mut std::io::stderr(), &stderr)?;
-        // The gate can fail a call that the command itself completed.
-        let code = if failed && code == 0 { 1 } else { code };
+        // A successful command can still fail to deliver its output.
+        let code = if code == 0 && (failed || !delivered) {
+            1
+        } else {
+            code
+        };
         return Ok(ExitCode::from(code));
     }
     for message in &texts {
