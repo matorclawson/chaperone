@@ -1,8 +1,9 @@
 //! Hash-chained JSONL side-effect receipts
 //! (`contracts/chaperone-v1/side-effect-receipt-v1.schema.json`).
 //!
-//! Verification also reads the proposed v2 (`contracts/chaperone-v2`). The
-//! writer appends v1 only.
+//! Verification also reads the proposed v2 (`contracts/chaperone-v2`). A writer
+//! appends one version to a log: v1 from [`ReceiptWriter::open`], v2 from
+//! [`ReceiptWriter::open_v2`]. The gate writes v1.
 //!
 //! Each line commits to the one before it, so an edit, removal or reorder in
 //! the middle is detected. Cutting lines off the end, or rewriting the whole
@@ -19,6 +20,7 @@ use crate::policy::Decision;
 use crate::sha256;
 
 mod v2;
+pub use v2::{new_attempt_id, Outcome, Step};
 use v2::{Attempts, State};
 
 pub const SCHEMA: &str = "chaperone.side-effect-receipt/v1";
@@ -114,6 +116,8 @@ pub enum ReceiptError {
         reason: &'static str,
     },
     InvalidTool,
+    /// A record the writer will not append; nothing was written.
+    Refused(&'static str),
     /// Another writer holds the log.
     Locked,
     /// An earlier write failed; the log must be verified and reopened.
@@ -126,6 +130,7 @@ impl fmt::Display for ReceiptError {
             Self::Io(e) => write!(f, "receipt log: {e}"),
             Self::Corrupt { line, reason } => write!(f, "receipt log line {line}: {reason}"),
             Self::InvalidTool => write!(f, "tool name must be 1..=256 characters"),
+            Self::Refused(reason) => write!(f, "receipt refused: {reason}"),
             Self::Locked => write!(f, "receipt log is held by another writer"),
             Self::Poisoned => write!(f, "receipt writer failed earlier; reopen the log"),
         }
@@ -167,6 +172,13 @@ pub(crate) fn timestamp(unix_seconds: u64) -> String {
     )
 }
 
+fn now() -> Result<String, ReceiptError> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| io::Error::other("clock is before 1970"))?;
+    Ok(timestamp(since.as_secs()))
+}
+
 /// The record on one line and its hash, once the chain fields agree with `head`.
 fn check_line(line: &str, head: &Head) -> Result<(Object, String), &'static str> {
     let mut obj = json::decode_canonical(line).ok_or("not a canonical receipt")?;
@@ -197,7 +209,7 @@ pub struct Report {
     pub uncertain: Vec<String>,
 }
 
-fn verify_reader(reader: impl Read) -> Result<Report, ReceiptError> {
+fn verify_reader(reader: impl Read) -> Result<(Report, Attempts), ReceiptError> {
     let mut version = None;
     let mut attempts = Attempts::default();
     let mut reader = BufReader::new(reader);
@@ -211,12 +223,13 @@ fn verify_reader(reader: impl Read) -> Result<Report, ReceiptError> {
         let mut buf = Vec::new();
         reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf)?;
         if buf.is_empty() {
-            return Ok(Report {
+            let report = Report {
                 head,
                 version: version.unwrap_or(1),
                 unresolved: attempts.in_state(|s| matches!(s, State::Authorized(_))),
                 uncertain: attempts.in_state(|s| s == State::Uncertain),
-            });
+            };
+            return Ok((report, attempts));
         }
         if buf.pop() != Some(b'\n') {
             return Err(corrupt("incomplete or oversized line"));
@@ -276,7 +289,7 @@ pub fn verify(path: &Path) -> Result<Head, ReceiptError> {
 
 /// Like [`verify`], and also says which calls need reconciling.
 pub fn inspect(path: &Path) -> Result<Report, ReceiptError> {
-    verify_reader(File::open(path)?)
+    Ok(verify_reader(File::open(path)?)?.0)
 }
 
 #[derive(Debug)]
@@ -285,11 +298,24 @@ pub struct ReceiptWriter {
     head: Head,
     poisoned: bool,
     uncommitted: bool,
+    version: u8,
+    /// Where each attempt in a v2 log stands.
+    attempts: Attempts,
 }
 
 impl ReceiptWriter {
     /// Opens or creates the log. Refuses a log whose chain does not verify.
     pub fn open(path: &Path) -> Result<Self, ReceiptError> {
+        Self::open_as(path, 1)
+    }
+
+    /// The same for a v2 log. Attempts already in it keep their state, so an
+    /// unresolved one is not mistaken for new.
+    pub fn open_v2(path: &Path) -> Result<Self, ReceiptError> {
+        Self::open_as(path, 2)
+    }
+
+    fn open_as(path: &Path, version: u8) -> Result<Self, ReceiptError> {
         let mut options = OpenOptions::new();
         options.read(true).append(true).create(true);
         #[cfg(unix)]
@@ -300,11 +326,12 @@ impl ReceiptWriter {
             std::fs::TryLockError::Error(e) => ReceiptError::Io(e),
         })?;
         file.rewind()?;
-        let report = verify_reader(&file)?;
-        if report.version != 1 {
+        let (report, attempts) = verify_reader(&file)?;
+        // An empty log takes the version it is opened as.
+        if report.head.count > 0 && report.version != version {
             return Err(ReceiptError::Corrupt {
                 line: 1,
-                reason: "a v2 log; this writer appends v1",
+                reason: "the log has the other schema version",
             });
         }
         let head = report.head;
@@ -316,6 +343,8 @@ impl ReceiptWriter {
             head,
             poisoned: false,
             uncommitted: false,
+            version,
+            attempts,
         })
     }
 
@@ -358,14 +387,15 @@ impl ReceiptWriter {
         if self.poisoned {
             return Err(ReceiptError::Poisoned);
         }
+        if self.version != 1 {
+            return Err(ReceiptError::Refused("a v1 record in a v2 log"));
+        }
         if !valid_tool(event.tool) {
             return Err(ReceiptError::InvalidTool);
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| io::Error::other("clock is before 1970"))?;
+        let now = now()?;
         let s = |v: &str| Value::Str(v.into());
-        let mut obj: Object = [
+        let obj: Object = [
             ("schema", s(SCHEMA)),
             ("seq", Value::Int(self.head.count)),
             ("prev_sha256", s(&self.head.sha256)),
@@ -381,11 +411,17 @@ impl ReceiptWriter {
                 s(&idempotency_key(event.tool, event.input)),
             ),
             ("duration_ms", Value::Int(event.duration_ms)),
-            ("timestamp", s(&timestamp(now.as_secs()))),
+            ("timestamp", s(&now)),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        self.write_record(obj)
+    }
+
+    /// Hashes a record that already carries its chain fields and writes it.
+    fn write_record(&mut self, mut obj: Object) -> Result<Head, ReceiptError> {
+        let s = |v: &str| Value::Str(v.into());
         let hash = sha256::hex(json::encode(&obj).as_bytes());
         obj.insert("receipt_sha256".into(), s(&hash));
         let mut line = json::encode(&obj);
