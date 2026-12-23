@@ -2,6 +2,8 @@
 
 **Status** — Chaperone-maintainer relayed the architect's December 23 ruling that cards, the Revolut pack and group commit are M2. CHAPERONE-SOW-01 §4 still lists cards and the first packs under M3. The first M2 fixture slice is open. [PR #5](https://github.com/rodriveracom/chaperone/pull/5)
 
+The architect approved subprocess wrappers for M0 and put native PyO3 and N-API bindings in M3. [PR #4](https://github.com/rodriveracom/chaperone/pull/4)
+
 ## Approval cards
 
 Publish versioned Chaperone intervention and result contracts alongside the vendored zeocore schemas. The existing zeocore approval card is display-only. `@chaperone/cards` renders validated card data and submits decisions to the runtime. Terminal and loopback web approvals use the same asynchronous runtime state. The web adapter requires local session authentication and origin and CSRF checks on decision requests.
@@ -37,13 +39,15 @@ Exercise a full page whose oldest timestamp is shared by multiple transactions. 
 
 Introduce `chaperone.side-effect-receipt/v2` with explicit `gate`, `intent` and `result` phases, an attempt ID distinct from the idempotency key, and typed outcomes. Attempts to perform the same action share a retry key and have different attempt IDs. Use one schema version per file and retain verification of existing v1 chains. The canonical encoding, an independent fixture and verifier compatibility ship with the contract.
 
+The draft includes an interleaved fixture with repeated retry keys, a denied confirmation, an uncertain result and an unresolved intent. [Receipt encoding and attempt rules](../contracts/chaperone-v2/ENCODING.md) · [JSON Schema](../contracts/chaperone-v2/side-effect-receipt-v2.schema.json)
+
 One writer owns the ordered chain and admits work through bounded queues. Cap batches by bytes, record count and oldest wait time. A durable intent acknowledgment permits dispatch. A durable result acknowledgment permits returning the result or rendering a result card. One flush may cover intents and results from different calls. The two records for a single call cross separate flush barriers. Prepare the log and persist any new directory entries before acknowledging the first intent.
 
 [Linux fsync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html)
 
 On a write or flush failure, fail the batch and poison the writer. On restart, verify the log before accepting work. An intent with no verified result is uncertain and requires reconciliation. An automatic retry could duplicate the side effect. Exercise partial writes, process exit before and after each durability acknowledgment, dispatch with no response, sync failure and duplicate approval. Check that restart identifies unresolved attempts and that no result is released before its receipt commits.
 
-The architect ruled that the **<1 ms** target applies under concurrent load and that serial calls retain their durability guarantees. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Each call's response still depends on two durability acknowledgments, even when its records share flushes with other calls. The maintainer proposes applying **<1 ms** to amortized time per completed call at a stated concurrency, equivalent to **>1,000 durable calls/s**. The architect still needs to confirm this interpretation. Report end-to-end p50/p95/p99 alongside throughput. Record concurrency, batch size, sync timings, OS and filesystem. The end-to-end measure includes queueing and both durability acknowledgments.
+The architect confirmed that the M2 gate is **<1 ms amortized time per durable call** at a stated concurrency, equivalent to **>1,000 durable calls/s**. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Each call's response depends on two durability acknowledgments, even when its records share flushes with other calls. Report end-to-end p50/p95/p99 alongside throughput. Record concurrency, batch size, sync timings, OS and filesystem. The end-to-end measure includes queueing and both durability acknowledgments.
 
 ### Repeatable baseline
 
