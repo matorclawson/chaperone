@@ -123,11 +123,13 @@ def measure(command, calls, concurrency):
                 reader.join(timeout=TIMEOUT)
 
     ordered = sorted(latencies)
+    elapsed_ns = arrived - started
     return {
         "p50_ms": round(statistics.median(ordered), 4),
         "p95_ms": round(ordered[math.ceil(len(ordered) * .95) - 1], 4),
         "p99_ms": round(ordered[math.ceil(len(ordered) * .99) - 1], 4),
-        "calls_per_second": round(calls * 1_000_000_000 / (arrived - started), 2),
+        "calls_per_second": round(calls * 1_000_000_000 / elapsed_ns, 2),
+        "amortized_ms_per_call": round(elapsed_ns / (calls * 1_000_000), 4),
     }
 
 

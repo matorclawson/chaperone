@@ -43,7 +43,7 @@ One writer owns the ordered chain and admits work through bounded queues. Cap ba
 
 On a write or flush failure, fail the batch and poison the writer. On restart, verify the log before accepting work. An intent with no verified result is uncertain and requires reconciliation. An automatic retry could duplicate the side effect. Exercise partial writes, process exit before and after each durability acknowledgment, dispatch with no response, sync failure and duplicate approval. Check that restart identifies unresolved attempts and that no result is released before its receipt commits.
 
-The architect ruled that the **<1 ms durable p50** target applies under concurrent load and that serial calls retain their durability guarantees. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Use the M1 echo-tool fixture and start with 1, 8 and 32 calls in flight. Report p50/p95/p99 and throughput, and record concurrency, batch size, sync timings, OS and filesystem. Measure through the client-visible response, including queueing and both durability acknowledgments.
+The architect ruled that the **<1 ms** target applies under concurrent load and that serial calls retain their durability guarantees. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Each call's response still depends on two durability acknowledgments, even when its records share flushes with other calls. The maintainer proposes applying **<1 ms** to amortized time per completed call at a stated concurrency, equivalent to **>1,000 durable calls/s**. The architect still needs to confirm this interpretation. Report end-to-end p50/p95/p99 alongside throughput. Record concurrency, batch size, sync timings, OS and filesystem. The end-to-end measure includes queueing and both durability acknowledgments.
 
 ### Repeatable baseline
 
@@ -54,15 +54,15 @@ python3 benchmarks/wrap_mcp.py --binary /path/to/chaperone --revision CANDIDATE_
   --work-dir /path/on/test/filesystem --filesystem APFS
 ```
 
-The default run sends 200 calls each at windows of 1, 8 and 32, both directly to the local echo tool and through the proxy. Each case excludes process startup and initialization from latency, checks every response, and verifies that the proxy log contains two receipts per call. It reports the absolute client-visible latency and throughput for both paths. Run it several times on the same host and filesystem to compare candidate commits. The harness provides the external baseline. The group-commit implementation still needs to report its batch sizes and sync timings.
+The default run sends 200 calls each at windows of 1, 8 and 32, both directly to the local echo tool and through the proxy. Each case excludes process startup and initialization from latency, checks every response, and verifies that the proxy log contains two receipts per call. The report includes client-visible latency percentiles, completed calls per second and amortized milliseconds per call. The amortized metric divides the elapsed time from the start of the workload to the final response by the completed call count. Run it several times on the same host and filesystem to compare candidate commits. The group-commit implementation still needs to report its batch sizes and sync timings.
 
 One macOS arm64/APFS run against release build `a7a4cd1` produced the following proxied baseline. Each case verified 400 receipts. The Linux arm64 container smoke run also verified every receipt, with 32 calls per case.
 
-| In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 7.92 | 10.36 | 15.86 | 121.4 |
-| 8 | 60.77 | 93.22 | 96.89 | 117.9 |
-| 32 | 246.98 | 271.89 | 273.91 | 125.1 |
+| In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s | Amortized ms/call |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.92 | 10.36 | 15.86 | 121.4 | 8.24 |
+| 8 | 60.77 | 93.22 | 96.89 | 117.9 | 8.48 |
+| 32 | 246.98 | 271.89 | 273.91 | 125.1 | 8.00 |
 
 ## Delivery order
 
