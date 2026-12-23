@@ -79,25 +79,31 @@ fn a_gate_error_after_execution_is_only_on_stderr() {
     assert_eq!(dir.receipts(), 2);
 }
 
-/// Whatever the ceiling, success means that some of the output arrived.
+/// Whatever the ceiling, success means that some of the command's own text
+/// arrived, not only the truncation marker or a piece of it.
 #[test]
 fn no_small_ceiling_loses_output_and_reports_success() {
     let dir = Dir::new("sweep");
-    for max in 60..=100 {
-        std::fs::write(
-            dir.0.join("chaperone.yaml"),
-            format!(
-                "version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: {max}\n"
-            ),
-        )
-        .unwrap();
-        // A fresh log each time, so the loop breaker and the chain stay small.
-        let _ = std::fs::remove_file(dir.0.join("receipts.jsonl"));
-        let out = dir.run("ok", &[], "echo data");
-        assert!(
-            out.status.code() == Some(1) || !out.stdout.is_empty(),
-            "ceiling {max}"
-        );
+    let long = "abcdefghij".repeat(20);
+    for payload in ["data", long.as_str()] {
+        let mut succeeded = false;
+        for max in 60..=160 {
+            std::fs::write(
+                dir.0.join("chaperone.yaml"),
+                format!("version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: {max}\n"),
+            )
+            .unwrap();
+            // A fresh log each time, so the loop breaker and the chain stay small.
+            let _ = std::fs::remove_file(dir.0.join("receipts.jsonl"));
+            let out = dir.run("ok", &[], &format!("printf {payload}"));
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            match out.status.code() {
+                Some(0) => assert!(stdout.starts_with(&payload[..1]), "{max}: {stdout:?}"),
+                code => assert_eq!((code, stdout.as_str()), (Some(1), ""), "{max}"),
+            }
+            succeeded |= out.status.success();
+        }
+        assert!(succeeded, "no ceiling let {payload} through");
     }
 }
 

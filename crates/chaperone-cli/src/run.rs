@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::policy::Policy;
 use chaperone_core::proxy::{Gate, Send};
 use chaperone_core::receipt::ReceiptWriter;
-use chaperone_core::scrub;
+use chaperone_core::scrub::{self, TRUNCATION_MARKER};
 use chaperone_core::value::Json;
 
 use crate::wrap::{default_policy, default_receipts, Terminal};
@@ -118,28 +118,43 @@ fn result(stdout: &str, stderr: &str, failed: bool) -> Json {
     ])
 }
 
+/// Whether cutting `stream` to `max` bytes leaves some of its own text, and
+/// not just the truncation marker or a piece of it.
+fn keeps_text(stream: &str, max: usize) -> bool {
+    let full = scrub::redact(stream);
+    full.len() <= max
+        || full
+            .chars()
+            .next()
+            .is_some_and(|c| c.len_utf8() + TRUNCATION_MARKER.len() <= max)
+}
+
 /// The command's result, redacted and then cut so that both streams together
 /// fit under the output ceiling. The gate can then pass it on as two blocks.
 /// A stream that needs less than half the room leaves the rest to the other.
-fn fitted(ran: &Ran, max: usize) -> Json {
+/// The flag says whether each stream that had any text still has some of it.
+fn fitted(ran: &Ran, max: usize) -> (Json, bool) {
     let failed = ran.code != 0;
     let (out, err) = (scrub::redact(&ran.stdout), scrub::redact(&ran.stderr));
     let mut room = max.saturating_sub(result("", "", failed).encode().len());
     let mut body = result(&out, &err, failed);
+    let mut survived = true;
     loop {
         let over = body.encode().len().saturating_sub(max);
         if over == 0 {
-            return body;
+            return (body, survived);
         }
         let for_err = err
             .len()
             .min((room / 2).max(room.saturating_sub(out.len())));
         // Redacted once more, as the gate will, so that the size is the same.
         let cut = |stream: &str, to| scrub::redact(&scrub::scrub(stream, to));
-        body = result(&cut(&out, room - for_err), &cut(&err, for_err), failed);
+        let (cut_out, cut_err) = (cut(&out, room - for_err), cut(&err, for_err));
+        survived = keeps_text(&out, room - for_err) && keeps_text(&err, for_err);
+        body = result(&cut_out, &cut_err, failed);
         if room == 0 {
             // The ceiling is too small for both blocks; the gate will apply its fallback.
-            return body;
+            return (body, survived);
         }
         // Escaping adds bytes, so shrink by what is over.
         room = room.saturating_sub(body.encode().len().saturating_sub(max));
@@ -256,15 +271,16 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     let sends = gate.from_client(&request.encode());
     let allowed = sends.iter().any(|s| matches!(s, Send::Server(_)));
 
-    // Which of the two streams had anything to deliver.
-    let mut wrote = [false; 2];
+    // Whether the command's own text made it under the ceiling.
+    let mut survived = true;
     let (sends, code) = if allowed {
         let ran = execute(command, timeout.unwrap_or(DEFAULT_TIMEOUT));
-        wrote = [!ran.stdout.is_empty(), !ran.stderr.is_empty()];
+        let (body, kept) = fitted(&ran, max_output);
+        survived = kept;
         let response = Json::object([
             ("jsonrpc", Json::str("2.0")),
             ("id", Json::Number("1".into())),
-            ("result", fitted(&ran, max_output)),
+            ("result", body),
         ]);
         (gate.from_server(&response.encode()), ran.code)
     } else {
@@ -273,12 +289,8 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
 
     let (texts, failed) = blocks(&sends);
     if allowed {
-        // Both blocks, and neither cut away to nothing.
-        let delivered = texts.len() == 2
-            && texts
-                .iter()
-                .zip(wrote)
-                .all(|(text, wrote)| !wrote || !text.is_empty());
+        // Both blocks, each still holding some of what the command wrote.
+        let delivered = texts.len() == 2 && survived;
         let (stdout, stderr) = if delivered || failed {
             route(&texts)
         } else {
