@@ -12,6 +12,8 @@ The runtime prepares a bounded action summary and binds the pending approval to 
 
 The architect approved standard crypto crates for signing challenges. Keep the challenge and raw inputs out of logs and result cards. A result card reports the outcome, attempt ID and hash of its durable terminal receipt. If terminal recording fails after dispatch, show a runtime error indicating that the outcome requires reconciliation.
 
+The proposed Chaperone payloads include a synthetic intervention and a result tied to the v2 receipt fixture. [Card contract](../contracts/chaperone-v2/CARDS.md) · [JSON Schema](../contracts/chaperone-v2/approval-cards.schema.json)
+
 ## Revolut pack and OpenDynamics
 
 Ship `chaperone-pack-revolut` separately from the core binary. The first slice reads accounts and transaction pages with scoped credentials supplied by the runtime. Preserve decimal money, currency, stable transaction IDs, UTC timestamps and the `next_to` continuation. Treat a non-advancing or oversized page as an explicit error. Verify completeness at timestamp boundaries before advancing the import checkpoint.
