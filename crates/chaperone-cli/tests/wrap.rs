@@ -1,4 +1,4 @@
-//! End to end, with a shell script standing in for an MCP server.
+//! End-to-end tests with local MCP server fixtures.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -298,14 +298,24 @@ fn a_batch_of_large_calls_drops_nothing() {
         "version: 1\nlimits:\n  max_calls: 1000\ntools:\n  echo:\n    mode: allow-write\n",
     )
     .unwrap();
-    // Slow to start reading, so that lines pile up on the way to it.
-    let server = r#"sleep 1; awk -F'"id":' '{ printf "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{}}\n", $2; fflush() }'"#;
+    // Wait before reading to build up backpressure, then drain the large lines
+    // promptly so the fixture tests queueing within the wrapper's EOF grace.
+    let server = r#"
+import json
+import sys
+import time
+
+time.sleep(1)
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {}}), flush=True)
+"#;
     let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
         .args(["wrap-mcp", "--policy"])
         .arg(&policy)
         .arg("--receipts")
         .arg(&receipts)
-        .args(["--", "/bin/sh", "-c", server])
+        .args(["--", "python3", "-I", "-c", server])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
