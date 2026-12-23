@@ -36,10 +36,13 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
-- The proxy used about 3 MiB of memory on macOS with small calls, one at a time
-  or 32 in flight. Memory grows with payload size: with 1 MiB arguments and 8
-  in flight it peaked at 77 MiB, so the 5 MiB target does not cover large
-  payloads.
+- On macOS, release builds before and after group commit (`83989bb` and
+  `7fbd55d`) both peaked at about 2.7 MiB of sampled proxy RSS for small
+  calls, one at a time or 32 in flight. With 1 MiB of argument data per call
+  and 8 in flight, sampled peaks ranged from 41 to 52 MiB before group commit
+  and 52 to 57 MiB after it, above the 5 MiB target. An earlier macOS run
+  measured 77 MiB with large arguments. The comparison used three runs per
+  build and sampled only the proxy process.
 - `read-only` depends on the caller knowing a call's effect from a source the
   operator trusts.
 - Scrubbing is heuristic. Short, low-entropy or hex-only secrets with no
