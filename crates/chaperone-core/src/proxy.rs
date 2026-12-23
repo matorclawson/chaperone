@@ -127,23 +127,27 @@ fn is_media(members: &BTreeMap<String, Json>) -> bool {
         if m.strip_prefix(k).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// Replaces every image and audio block with a note, for a result too large to
-/// deliver: cut to fit, its data would be a useless fragment of text.
-fn drop_media(value: &mut Json) {
-    if matches!(value, Json::Object(m) if is_media(m)) {
-        *value = Json::object([
-            ("type", Json::str("text")),
-            (
-                "text",
-                Json::str("[chaperone: media over the output ceiling withheld]"),
-            ),
-        ]);
+/// Replaces the image and audio blocks of a tool result with a note, for a
+/// result too large to deliver: cut to fit, their data would be a useless
+/// fragment of text. Only the `content` blocks are media; structured data of a
+/// similar shape is left alone.
+fn drop_media(result: &mut Json) {
+    let Json::Object(members) = result else {
         return;
-    }
-    match value {
-        Json::Array(items) => items.iter_mut().for_each(drop_media),
-        Json::Object(members) => members.values_mut().for_each(drop_media),
-        _ => {}
+    };
+    let Some(Json::Array(blocks)) = members.get_mut("content") else {
+        return;
+    };
+    for block in blocks {
+        if matches!(block, Json::Object(m) if is_media(m)) {
+            *block = Json::object([
+                ("type", Json::str("text")),
+                (
+                    "text",
+                    Json::str("[chaperone: media over the output ceiling withheld]"),
+                ),
+            ]);
+        }
     }
 }
 

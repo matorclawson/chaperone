@@ -380,11 +380,14 @@ fn media_over_the_ceiling_is_named_not_cut_into_text() {
         "AAAA".repeat(200)
     );
     gate.from_client(&call(1, "read", "{}"));
+    // Data about an image, shaped like a block, is not one.
+    let about = r#"{"mimeType":"image/png","type":"image","width":8}"#;
     let out = gate.from_server(&format!(
-        r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":"made"}},{image}]}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":"made"}},{image}],"structuredContent":{about}}}}}"#
     ));
     let shown = to_client(&out);
     assert!(shown.contains("media over the output ceiling"), "{shown}");
     assert!(shown.contains("made") && !shown.contains("AAAA"), "{shown}");
+    assert!(shown.contains(about), "{shown}");
     assert_eq!(receipt::verify(&path).unwrap().count, 2);
 }
