@@ -1,0 +1,39 @@
+{
+  "schema": "zeo.ui-result/v1",
+  "result_id": "res-demo-1",
+  "in_reply_to": {
+    "operation": "demo_payment",
+    "invocation": "apr_00000000-0000-4000-8000-000000000001"
+  },
+  "produced_at": "2026-03-04T09:00:10Z",
+  "complete": true,
+  "plain_text": "demo_payment ran once after approval.",
+  "components": [
+    {
+      "id": "demo-result",
+      "kind": "card",
+      "title": "Payment sent",
+      "accessibility_label": "Payment sent",
+      "fallback_text": "demo_payment ran once after approval.",
+      "props": {
+        "summary": "demo_payment ran once after approval.",
+        "action_refs": [],
+        "facts": [
+          {
+            "label": "Amount",
+            "value_type": "decimal_string",
+            "value": "10.10",
+            "currency": "GBP",
+            "scale": 2
+          }
+        ],
+        "evidence": [
+          {
+            "kind": "receipt",
+            "ref": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+          }
+        ]
+      }
+    }
+  ]
+}
