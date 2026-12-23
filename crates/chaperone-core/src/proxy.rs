@@ -127,6 +127,30 @@ fn is_media(members: &BTreeMap<String, Json>) -> bool {
         if m.strip_prefix(k).is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// Replaces the image and audio blocks of a tool result with a note, for a
+/// result too large to deliver: cut to fit, their data would be a useless
+/// fragment of text. Only the `content` blocks are media; structured data of a
+/// similar shape is left alone.
+fn drop_media(result: &mut Json) {
+    let Json::Object(members) = result else {
+        return;
+    };
+    let Some(Json::Array(blocks)) = members.get_mut("content") else {
+        return;
+    };
+    for block in blocks {
+        if matches!(block, Json::Object(m) if is_media(m)) {
+            *block = Json::object([
+                ("type", Json::str("text")),
+                (
+                    "text",
+                    Json::str("[chaperone: media over the output ceiling withheld]"),
+                ),
+            ]);
+        }
+    }
+}
+
 fn is_base64(s: &str) -> bool {
     let body = s.trim_end_matches('=');
     s.len().is_multiple_of(4)
@@ -606,8 +630,12 @@ impl<A: Approver> Gate<A> {
             _ => clean(&mut body, false, self.pass_media),
         }
 
-        let size = body.encode().len();
+        let mut size = body.encode().len();
         if let Some(call) = pending.call {
+            if size > call.max_output_bytes && self.pass_media {
+                drop_media(&mut body);
+                size = body.encode().len();
+            }
             // What the server reported, whatever the ceiling then delivers.
             let failed = field == "error" || body.get("isError") == Some(&Json::Bool(true));
             let mut field = field;

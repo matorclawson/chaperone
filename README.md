@@ -55,7 +55,9 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 - Sampling, roots and elicitation are not supported: server requests other than
   `ping` are refused.
 - Image and audio blocks cannot be scanned, so they are withheld unless you
-  pass `--pass-media`. The server's stderr is redacted line by line unless you
+  pass `--pass-media`. Passed media still counts toward the output
+  ceiling; a result over it loses its media, so raise `max_output_bytes` for
+  image tools. The server's stderr is redacted line by line unless you
   pass `--pass-server-stderr`. A list's `nextCursor` is returned unchanged.
 - Only stdio MCP is handled, not HTTP.
 - `run` gives the command no stdin, reads its output as UTF-8 and prints it
