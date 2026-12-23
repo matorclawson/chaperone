@@ -238,14 +238,19 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     pump(child_out, queues.clone(), Peer::Server);
     // A separate writer, so a busy server cannot stall reading its own output.
     let writing = queues.clone();
+    let (written, all_written) = mpsc::channel();
     thread::spawn(move || {
+        let mut ok = true;
         while let Some(line) = writing.outgoing() {
             if writeln!(child_in, "{line}").is_err() {
                 writing.server_unwritable();
+                ok = false;
                 break;
             }
         }
-        // Dropping `child_in` closes the server's stdin.
+        // Closes the server's stdin, then reports whether all of it went out.
+        drop(child_in);
+        let _ = written.send(ok);
     });
 
     let mut gate = Gate::new(policy, writer, Terminal::default());
@@ -326,8 +331,14 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         });
     }
 
-    // The server is our own child; do not leave it running.
+    // Let queued lines reach the server, and know whether they did, before
+    // stopping it.
     queues.close_outgoing();
+    if all_written.recv_timeout(GRACE) != Ok(true) && failure.is_none() {
+        failure = Some("queued messages were not delivered to the server".to_string());
+    }
+
+    // The server is our own child; do not leave it running.
     let until = Instant::now() + Duration::from_secs(1);
     while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));

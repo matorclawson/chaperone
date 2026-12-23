@@ -187,3 +187,51 @@ fn a_server_that_stops_accepting_input_ends_the_session() {
     drop(stdin);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn queued_lines_are_delivered_or_the_exit_says_so() {
+    // Both servers close stdout first and only later deal with their stdin,
+    // while a notification too big for the pipe is still being written.
+    for (name, server, delivered) in [
+        (
+            "reads-late",
+            r#"sleep 1; exec 1>&-; sleep 2; cat > "$0""#,
+            true,
+        ),
+        ("never-reads", "sleep 1; exec 1>&-; sleep 1", false),
+    ] {
+        let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("chaperone.yaml");
+        let seen = dir.join("seen");
+        std::fs::write(&policy, "version: 1\n").unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["wrap-mcp", "--policy"])
+            .arg(&policy)
+            .arg("--receipts")
+            .arg(dir.join("receipts.jsonl"))
+            .args(["--", "/bin/sh", "-c", server])
+            .arg(&seen)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let big = "x".repeat(1024 * 1024);
+        let note = format!(
+            r#"{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"m":"{big}"}}}}"#
+        );
+        writeln!(child.stdin.take().unwrap(), "{note}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        if delivered {
+            assert!(out.status.success(), "{stderr}");
+            let got = std::fs::read(&seen).unwrap_or_default();
+            assert!(got.len() > big.len(), "{name}: {} bytes arrived", got.len());
+        } else {
+            assert_eq!(out.status.code(), Some(2), "{name}: {stderr}");
+            assert!(stderr.contains("not delivered"), "{stderr}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
