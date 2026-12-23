@@ -79,6 +79,28 @@ fn a_gate_error_after_execution_is_only_on_stderr() {
     assert_eq!(dir.receipts(), 2);
 }
 
+/// Whatever the ceiling, success means that some of the output arrived.
+#[test]
+fn no_small_ceiling_loses_output_and_reports_success() {
+    let dir = Dir::new("sweep");
+    for max in 60..=100 {
+        std::fs::write(
+            dir.0.join("chaperone.yaml"),
+            format!(
+                "version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: {max}\n"
+            ),
+        )
+        .unwrap();
+        // A fresh log each time, so the loop breaker and the chain stay small.
+        let _ = std::fs::remove_file(dir.0.join("receipts.jsonl"));
+        let out = dir.run("ok", &[], "echo data");
+        assert!(
+            out.status.code() == Some(1) || !out.stdout.is_empty(),
+            "ceiling {max}"
+        );
+    }
+}
+
 #[test]
 fn truncation_without_two_streams_is_a_delivery_failure() {
     let dir = Dir::new("tiny-ceiling");

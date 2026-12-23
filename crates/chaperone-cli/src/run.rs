@@ -256,8 +256,11 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     let sends = gate.from_client(&request.encode());
     let allowed = sends.iter().any(|s| matches!(s, Send::Server(_)));
 
+    // Which of the two streams had anything to deliver.
+    let mut wrote = [false; 2];
     let (sends, code) = if allowed {
         let ran = execute(command, timeout.unwrap_or(DEFAULT_TIMEOUT));
+        wrote = [!ran.stdout.is_empty(), !ran.stderr.is_empty()];
         let response = Json::object([
             ("jsonrpc", Json::str("2.0")),
             ("id", Json::Number("1".into())),
@@ -270,7 +273,12 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
 
     let (texts, failed) = blocks(&sends);
     if allowed {
-        let delivered = texts.len() == 2;
+        // Both blocks, and neither cut away to nothing.
+        let delivered = texts.len() == 2
+            && texts
+                .iter()
+                .zip(wrote)
+                .all(|(text, wrote)| !wrote || !text.is_empty());
         let (stdout, stderr) = if delivered || failed {
             route(&texts)
         } else {
