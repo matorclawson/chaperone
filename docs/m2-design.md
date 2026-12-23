@@ -103,6 +103,20 @@ Each row gives medians across three runs. The PR head met the throughput gate in
 
 Serial p50 exceeded 10 ms throughout these runs. A fresh serial-only control on merged M1 `83989bb` also exceeded 10 ms in all three runs, with a median p50 of 13.96 ms and a range of 10.02–14.83 ms. The earlier M1 measurements above were faster, so the serial comparison needs a fresh run alongside the next candidate.
 
+### Group-commit benchmark at 1,000 calls per window
+
+After PR #7 advanced to `7d9524a`, three runs matched the original PR workload with `--calls 1000 --concurrency 1 8 32 64` on the same macOS/APFS host. Release builds alternated with the merged M1 `83989bb` serial control (`--calls 1000 --concurrency 1`). The harness verified 2,000 receipts in each proxied case. [PR #7](https://github.com/rodriveracom/chaperone/pull/7)
+
+| Revision | In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s | Amortized ms/call (range) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `7d9524a` | 1 | 14.92 | 28.64 | 34.02 | 59.01 | 16.948 (14.075–22.379) |
+| `7d9524a` | 8 | 21.94 | 37.81 | 42.03 | 341.24 | 2.930 (2.345–3.047) |
+| `7d9524a` | 32 | 34.85 | 41.75 | 46.07 | 907.31 | 1.102 (0.806–2.640) |
+| `7d9524a` | 64 | 62.07 | 82.94 | 96.01 | 1,275.25 | 0.784 (0.655–2.899) |
+| `83989bb` | 1 | 21.89 | 27.98 | 33.96 | 46.80 | 21.366 (20.821–21.637) |
+
+Each row gives medians across three runs. At 32 in flight, one of three runs met the throughput gate. At 64, two of three did. All candidate and M1 control runs exceeded the 10 ms serial p50 target. The source of the run-to-run variation remains undetermined.
+
 ## Delivery order
 
 1. Define the concurrent benchmark workload and select the challenge library. Land the M1 durability and queue fixes.
