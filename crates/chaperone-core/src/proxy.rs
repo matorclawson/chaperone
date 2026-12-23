@@ -163,7 +163,7 @@ fn is_base64(s: &str) -> bool {
 /// Redacts every string. With `by_key`, a value under a telling key such as
 /// `password` is replaced whole, whatever it looks like. Media is withheld
 /// unless the operator asked for it to pass unscanned.
-fn clean(value: &mut Json, by_key: bool, pass_media: bool) {
+fn clean(value: &mut Json, by_key: bool, pass_media: bool, hosts: &[String]) {
     if matches!(value, Json::Object(m) if is_media(m)) && !pass_media {
         *value = Json::object([
             ("type", Json::str("text")),
@@ -172,8 +172,10 @@ fn clean(value: &mut Json, by_key: bool, pass_media: bool) {
         return;
     }
     match value {
-        Json::String(s) => *s = scrub::redact(s),
-        Json::Array(items) => items.iter_mut().for_each(|v| clean(v, by_key, pass_media)),
+        Json::String(s) => *s = scrub::redact_allowing(s, hosts),
+        Json::Array(items) => items
+            .iter_mut()
+            .for_each(|v| clean(v, by_key, pass_media, hosts)),
         Json::Object(members) => {
             let raw = is_media(members)
                 && members
@@ -185,7 +187,7 @@ fn clean(value: &mut Json, by_key: bool, pass_media: bool) {
                 if by_key && scrub::is_sensitive_key(&key) && !matches!(v, Json::Null) {
                     v = Json::str("[REDACTED:secret]");
                 } else if !(raw && key == "data") {
-                    clean(&mut v, by_key, pass_media);
+                    clean(&mut v, by_key, pass_media, hosts);
                 }
                 let mut name = scrub::redact(&key);
                 while members.contains_key(&name) {
@@ -205,7 +207,7 @@ fn clean_list(body: &mut Json, pass_media: bool) {
         Json::Object(members) => members.remove("nextCursor"),
         _ => None,
     };
-    clean(body, false, pass_media);
+    clean(body, false, pass_media, &[]);
     if let (Json::Object(members), Some(cursor @ Json::String(_))) = (body, cursor) {
         members.insert("nextCursor".into(), cursor);
     }
@@ -213,11 +215,11 @@ fn clean_list(body: &mut Json, pass_media: bool) {
 
 /// A tool result of at most `max` encoded bytes holding as much of `body` as
 /// fits, or `None` when not even the wrapper does.
-fn truncated(body: &Json, failed: bool, max: usize) -> Option<Json> {
+fn truncated(body: &Json, failed: bool, max: usize, hosts: &[String]) -> Option<Json> {
     let full = body.encode();
     let mut budget = max;
     loop {
-        let text = scrub::scrub(&full, budget);
+        let text = scrub::scrub_allowing(&full, budget, hosts);
         let content = Json::object([("type", Json::str("text")), ("text", Json::str(text))]);
         let result = Json::object([
             ("content", Json::Array(vec![content])),
@@ -585,7 +587,7 @@ impl<A: Approver> Gate<A> {
             }
             None if SERVER_NOTIFICATIONS.contains(&method.as_str()) => {
                 if let Some(mut params) = message.remove("params") {
-                    clean(&mut params, false, self.pass_media);
+                    clean(&mut params, false, self.pass_media, &[]);
                     out.insert("params".into(), params);
                 }
             }
@@ -624,10 +626,15 @@ impl<A: Approver> Gate<A> {
             (Some(result), _) => ("result", result),
             (None, error) => ("error", error.unwrap_or(Json::Null)),
         };
+        // Only a tool's own result can be excepted, not a protocol error.
+        let hosts = match &pending.call {
+            Some(call) if field == "result" => self.policy.for_tool(&call.tool).signed_url_hosts,
+            _ => Vec::new(),
+        };
         match pending.method.as_str() {
-            "tools/call" | "resources/read" => clean(&mut body, true, self.pass_media),
+            "tools/call" | "resources/read" => clean(&mut body, true, self.pass_media, &hosts),
             method if method.ends_with("/list") => clean_list(&mut body, self.pass_media),
-            _ => clean(&mut body, false, self.pass_media),
+            _ => clean(&mut body, false, self.pass_media, &[]),
         }
 
         let mut size = body.encode().len();
@@ -641,7 +648,7 @@ impl<A: Approver> Gate<A> {
             let mut field = field;
             let mut over_ceiling = false;
             if size > call.max_output_bytes {
-                match truncated(&body, failed, call.max_output_bytes) {
+                match truncated(&body, failed, call.max_output_bytes, &hosts) {
                     Some(result) => (field, body) = ("result", result),
                     None => over_ceiling = true,
                 }

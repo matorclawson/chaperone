@@ -91,6 +91,9 @@ pub struct ToolPolicy {
     /// The operator's statement of what the tool does; `read-only` needs it.
     pub effect: Effect,
     pub max_output_bytes: usize,
+    /// Hosts whose signed `https` links the tool may return unbroken. Empty
+    /// unless the operator names them.
+    pub signed_url_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,12 +144,35 @@ fn size(line: usize, s: &str) -> Result<usize, PolicyError> {
     number(line, "max_output_bytes", s, MAX_OUTPUT_BYTES_LIMIT)
 }
 
+/// A comma-separated list of host names, each to be matched exactly: no
+/// wildcard, scheme, port or path.
+fn hosts(line: usize, s: &str) -> Result<Vec<String>, PolicyError> {
+    let label = |l: &str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    s.split(',')
+        .map(|host| {
+            let host = host.trim();
+            if host.len() <= 253 && host.contains('.') && host.split('.').all(label) {
+                Ok(host.to_string())
+            } else {
+                err(line, "signed_url_hosts takes lowercase host names")
+            }
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct PendingTool {
     line: usize,
     mode: Option<Mode>,
     effect: Option<Effect>,
     max_output_bytes: Option<usize>,
+    signed_url_hosts: Option<Vec<String>>,
 }
 
 impl Policy {
@@ -282,6 +308,9 @@ impl Policy {
                             entry.effect.replace(effect).is_some()
                         }
                         "max_output_bytes" => entry.max_output_bytes.replace(size(n, v)?).is_some(),
+                        "signed_url_hosts" => {
+                            entry.signed_url_hosts.replace(hosts(n, v)?).is_some()
+                        }
                         _ => return err(n, format!("unknown tool setting `{key}`")),
                     };
                     if duplicate {
@@ -317,6 +346,7 @@ impl Policy {
                     mode,
                     effect: p.effect.unwrap_or(Effect::Unknown),
                     max_output_bytes,
+                    signed_url_hosts: p.signed_url_hosts.unwrap_or_default(),
                 },
             );
         }
@@ -338,6 +368,7 @@ impl Policy {
             mode: self.default,
             effect: Effect::Unknown,
             max_output_bytes: self.max_output_bytes,
+            signed_url_hosts: Vec::new(),
         })
     }
 

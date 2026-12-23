@@ -391,3 +391,40 @@ fn media_over_the_ceiling_is_named_not_cut_into_text() {
     assert!(shown.contains(about), "{shown}");
     assert_eq!(receipt::verify(&path).unwrap().count, 2);
 }
+
+#[test]
+fn signed_urls_pass_only_for_the_tool_that_lists_the_host() {
+    let url = "https://cdn.example.com/a.png?sig=aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAcFiLoRu";
+    let policy = "version: 1\ntools:\n  make:\n    mode: allow-write\n    signed_url_hosts: cdn.example.com\n  other:\n    mode: allow-write\n";
+    let path = log("signed-url");
+    let writer = ReceiptWriter::open(&path).unwrap();
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut gate = Gate::new(Policy::parse(policy).unwrap(), writer, &mut answer);
+    for (id, tool, passes) in [(1, "make", true), (2, "other", false)] {
+        gate.from_client(&call(id, tool, "{}"));
+        let out = to_client(&gate.from_server(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{url}"}}]}}}}"#
+        )));
+        assert_eq!(out.contains(url), passes, "{out}");
+    }
+    gate.from_client(&call(3, "make", "{}"));
+    let out = to_client(&gate.from_server(&format!(
+        r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-1,"message":"{url}"}}}}"#
+    )));
+    assert!(out.contains("REDACTED") && !out.contains(url), "{out}");
+    for bad in [
+        "*.example.com",
+        "https://cdn.example.com",
+        "cdn.example.com:443",
+        "cdn.example.com/a",
+        "CDN.example.com",
+        "localhost",
+        "a.example.com,",
+    ] {
+        let text = policy.replace("cdn.example.com", bad);
+        assert!(Policy::parse(&text).is_err(), "{bad}");
+    }
+}

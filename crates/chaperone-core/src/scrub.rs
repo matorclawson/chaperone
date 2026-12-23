@@ -135,6 +135,16 @@ fn tokens(s: &str, out: &mut Vec<Span>) {
                 })
                 .map(|(i, _)| i)
         });
+        // A JWT after a separator, as in `?k=eyJ...`. Added to what follows,
+        // which may cover more of the token, never in place of it.
+        if let Some((i, _)) = t
+            .match_indices("eyJ")
+            .find(|&(i, _)| i > 0 && !t.as_bytes()[i - 1].is_ascii_alphanumeric())
+        {
+            if t[i..].matches('.').count() >= 2 {
+                out.push((start + i, end, "jwt"));
+            }
+        }
         if let Some(i) = prefixed {
             out.push((start + i, end, "token"));
         } else if t.starts_with("eyJ") && t.matches('.').count() >= 2 {
@@ -293,11 +303,54 @@ fn cards(s: &str, out: &mut Vec<Span>) {
     }
 }
 
+/// The query strings of the `https` URLs in `s` whose host is one of `hosts`.
+/// A URL counts only when it stands alone, so that one quoted inside another
+/// URL does not, and only when nothing but the host is in its authority: no
+/// user, no port.
+fn queries(s: &str, hosts: &[String]) -> Vec<(usize, usize)> {
+    let b = s.as_bytes();
+    // Only what a signed link is made of. Anything else, such as the bracket
+    // that closes a Markdown link, ends the URL.
+    let url = |c: u8| c.is_ascii_alphanumeric() || b"-._~%&=+/:?".contains(&c);
+    let mut out = Vec::new();
+    for (at, scheme) in s.match_indices("https://") {
+        if at > 0 && !b" \t\r\n\"'(<[{".contains(&b[at - 1]) {
+            continue;
+        }
+        let from = at + scheme.len();
+        let host_end = run_end(b, from, |c| c.is_ascii_alphanumeric() || b".-".contains(&c));
+        if !hosts.iter().any(|h| h == &s[from..host_end])
+            || !matches!(b.get(host_end), Some(b'/' | b'?'))
+        {
+            continue;
+        }
+        let mark = run_end(b, host_end, |c| c != b'?' && url(c));
+        if b.get(mark) == Some(&b'?') {
+            out.push((mark + 1, run_end(b, mark + 1, url)));
+        }
+    }
+    out
+}
+
 /// Replaces every detected secret with `[REDACTED:<kind>]`.
 pub fn redact(s: &str) -> String {
+    redact_allowing(s, &[])
+}
+
+/// [`redact`], except that the query string of an `https` URL on one of
+/// `signed_url_hosts` is not redacted merely for looking random, so that a
+/// signed link still works. Every other detector applies to it. A random-looking
+/// secret in such a query is shown.
+pub fn redact_allowing(s: &str, signed_url_hosts: &[String]) -> String {
     let mut spans = Vec::new();
     pem_blocks(s, &mut spans);
     tokens(s, &mut spans);
+    if !signed_url_hosts.is_empty() {
+        let signed = queries(s, signed_url_hosts);
+        spans.retain(|&(start, end, kind)| {
+            kind != "high-entropy" || !signed.iter().any(|&(a, z)| a <= start && end <= z)
+        });
+    }
     assignments(s, &mut spans);
     url_passwords(s, &mut spans);
     emails(s, &mut spans);
@@ -331,7 +384,12 @@ fn floor_boundary(s: &str, mut i: usize) -> usize {
 
 /// Redacts, then limits the result to `max_bytes`, marker included.
 pub fn scrub(s: &str, max_bytes: usize) -> String {
-    let mut out = redact(s);
+    scrub_allowing(s, max_bytes, &[])
+}
+
+/// [`scrub`] with the exception of [`redact_allowing`].
+pub fn scrub_allowing(s: &str, max_bytes: usize, signed_url_hosts: &[String]) -> String {
+    let mut out = redact_allowing(s, signed_url_hosts);
     if out.len() <= max_bytes {
         return out;
     }
