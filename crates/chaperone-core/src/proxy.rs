@@ -4,7 +4,7 @@
 //! and everything coming back is scrubbed. A receipt is on disk before a call
 //! is forwarded; if it cannot be written, the call does not happen.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::breaker::Breaker;
@@ -29,6 +29,24 @@ const PASSTHROUGH: &[&str] = &[
     "completion/complete",
     "logging/setLevel",
 ];
+
+/// The only notifications a server may send to the client.
+const SERVER_NOTIFICATIONS: &[&str] = &[
+    "notifications/cancelled",
+    "notifications/progress",
+    "notifications/message",
+    "notifications/resources/updated",
+    "notifications/resources/list_changed",
+    "notifications/tools/list_changed",
+    "notifications/prompts/list_changed",
+];
+
+/// Client features that exist to let the server make requests. They are not
+/// advertised, because those requests are refused.
+const SERVER_REQUEST_CAPABILITIES: &[&str] = &["sampling", "roots", "elicitation"];
+
+/// Most requests awaiting an answer in either direction.
+pub const MAX_PENDING: usize = 1024;
 
 pub trait Approver {
     /// True only for an explicit human yes to this card.
@@ -62,6 +80,8 @@ pub struct Gate<A> {
     approver: A,
     breaker: Breaker,
     pending: HashMap<String, Pending>,
+    /// Ids of server `ping`s the client has not answered.
+    server_pings: HashSet<String>,
     cards: u64,
 }
 
@@ -91,11 +111,24 @@ fn tool_result(id: &Json, text: &str, is_error: bool) -> Send {
 }
 
 /// Base64 media that the model receives as an image or sound, not as text.
-fn is_media(members: &std::collections::BTreeMap<String, Json>) -> bool {
+fn is_media(members: &BTreeMap<String, Json>) -> bool {
     let kind = members.get("type").and_then(Json::as_str);
     let mime = members.get("mimeType").and_then(Json::as_str);
     matches!((kind, mime), (Some(k @ ("image" | "audio")), Some(m))
         if m.strip_prefix(k).is_some_and(|rest| rest.starts_with('/')))
+        && members
+            .get("data")
+            .and_then(Json::as_str)
+            .is_some_and(is_base64)
+}
+
+fn is_base64(s: &str) -> bool {
+    let body = s.trim_end_matches('=');
+    s.len().is_multiple_of(4)
+        && s.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 /// Redacts every string. With `by_key`, a value under a telling key such as
@@ -110,7 +143,7 @@ fn clean(value: &mut Json, by_key: bool) {
             for (key, mut v) in old {
                 if by_key && scrub::is_sensitive_key(&key) && !matches!(v, Json::Null) {
                     v = Json::str("[REDACTED:secret]");
-                } else if !(key == "nextCursor" || media && key == "data") {
+                } else if !(media && key == "data") {
                     clean(&mut v, by_key);
                 }
                 let mut name = scrub::redact(&key);
@@ -124,6 +157,43 @@ fn clean(value: &mut Json, by_key: bool) {
     }
 }
 
+/// A list result's `nextCursor` is returned to the server as is, so it must
+/// survive. The same name anywhere deeper is ordinary data.
+fn clean_list(body: &mut Json) {
+    let cursor = match body {
+        Json::Object(members) => members.remove("nextCursor"),
+        _ => None,
+    };
+    clean(body, false);
+    if let (Json::Object(members), Some(cursor @ Json::String(_))) = (body, cursor) {
+        members.insert("nextCursor".into(), cursor);
+    }
+}
+
+/// A tool result of at most `max` encoded bytes holding as much of `body` as
+/// fits, or `None` when not even the wrapper does.
+fn truncated(body: &Json, failed: bool, max: usize) -> Option<Json> {
+    let full = body.encode();
+    let mut budget = max;
+    loop {
+        let text = scrub::scrub(&full, budget);
+        let content = Json::object([("type", Json::str("text")), ("text", Json::str(text))]);
+        let result = Json::object([
+            ("content", Json::Array(vec![content])),
+            ("isError", Json::Bool(failed)),
+        ]);
+        // Escaping and the wrapper add bytes, so shrink by what is over.
+        let over = result.encode().len().saturating_sub(max);
+        if over == 0 {
+            return Some(result);
+        }
+        if budget == 0 {
+            return None;
+        }
+        budget = budget.saturating_sub(over);
+    }
+}
+
 impl<A: Approver> Gate<A> {
     pub fn new(policy: Policy, receipts: ReceiptWriter, approver: A) -> Self {
         Self {
@@ -132,6 +202,7 @@ impl<A: Approver> Gate<A> {
             approver,
             breaker: Breaker::default(),
             pending: HashMap::new(),
+            server_pings: HashSet::new(),
             cards: 0,
         }
     }
@@ -172,10 +243,11 @@ impl<A: Approver> Gate<A> {
         };
         let forward = Send::Server(message.encode());
         let Some(method) = message.get("method") else {
-            // The client answering a request the server made.
-            return match (&id, message.get("result").or(message.get("error"))) {
-                (Some(_), Some(_)) => vec![forward],
-                _ => vec![Send::Log("dropped a client message with no method".into())],
+            // Only an answer to a ping the server actually sent goes back.
+            let answer = message.get("result").is_some() != message.get("error").is_some();
+            return match id {
+                Some(id) if answer && self.server_pings.remove(&id.encode()) => vec![forward],
+                _ => vec![Send::Log("dropped an unrequested client response".into())],
             };
         };
         let Some(method) = method.as_str() else {
@@ -194,6 +266,9 @@ impl<A: Approver> Gate<A> {
         if self.pending.contains_key(&id.encode()) {
             return vec![error(&id, -32600, "id is already in use")];
         }
+        if self.pending.len() >= MAX_PENDING {
+            return vec![error(&id, -32603, "too many requests are waiting")];
+        }
         if method == "tools/call" {
             return self.call(&id, &message);
         }
@@ -207,7 +282,20 @@ impl<A: Approver> Gate<A> {
                 call: None,
             },
         );
-        vec![forward]
+        if method != "initialize" {
+            return vec![forward];
+        }
+        let mut message = message.clone();
+        if let Json::Object(top) = &mut message {
+            if let Some(Json::Object(params)) = top.get_mut("params") {
+                if let Some(Json::Object(capabilities)) = params.get_mut("capabilities") {
+                    for name in SERVER_REQUEST_CAPABILITIES {
+                        capabilities.remove(*name);
+                    }
+                }
+            }
+        }
+        vec![Send::Server(message.encode())]
     }
 
     fn call(&mut self, id: &Json, message: &Json) -> Vec<Send> {
@@ -288,21 +376,75 @@ impl<A: Approver> Gate<A> {
         }
     }
 
+    /// A request or notification from the server. Only listed notifications
+    /// and `ping` reach the client, rebuilt from the fields they may have.
+    fn server_initiated(&mut self, mut message: BTreeMap<String, Json>) -> Vec<Send> {
+        let dropped = |why: &str| vec![Send::Log(format!("dropped a server message: {why}"))];
+        if message.contains_key("result") || message.contains_key("error") {
+            return dropped("it is both a request and a response");
+        }
+        let Some(Json::String(method)) = message.remove("method") else {
+            return dropped("its method is not a string");
+        };
+        let id = match message.remove("id") {
+            None => None,
+            Some(Json::Number(n)) => Some(Json::Number(n)),
+            // An id is returned to the server, so it cannot be rewritten.
+            Some(Json::String(s)) if s.len() <= 256 && scrub::redact(&s) == s => {
+                Some(Json::String(s))
+            }
+            Some(_) => return dropped("its id is not acceptable"),
+        };
+        let mut out = BTreeMap::from([("jsonrpc".to_string(), Json::str("2.0"))]);
+        match id {
+            Some(id) if method == "ping" => {
+                if self.server_pings.len() >= MAX_PENDING {
+                    return dropped("too many pings are unanswered");
+                }
+                self.server_pings.insert(id.encode());
+                out.insert("id".into(), id);
+            }
+            // Sampling, roots, elicitation and anything new: say no to the
+            // server without involving the client.
+            Some(id) => {
+                let refusal = Json::object([
+                    ("code", Json::Number("-32601".into())),
+                    (
+                        "message",
+                        Json::str("chaperone: server requests are not allowed"),
+                    ),
+                ]);
+                let reply = Json::object([
+                    ("jsonrpc", Json::str("2.0")),
+                    ("id", id),
+                    ("error", refusal),
+                ]);
+                return vec![
+                    Send::Server(reply.encode()),
+                    Send::Log("refused a server request".into()),
+                ];
+            }
+            None if SERVER_NOTIFICATIONS.contains(&method.as_str()) => {
+                if let Some(mut params) = message.remove("params") {
+                    clean(&mut params, false);
+                    out.insert("params".into(), params);
+                }
+            }
+            None => return dropped("its notification is not allowed"),
+        }
+        out.insert("method".into(), Json::String(method));
+        vec![Send::Client(Json::Object(out).encode())]
+    }
+
     pub fn from_server(&mut self, line: &str) -> Vec<Send> {
         let Some(Json::Object(mut message)) = Json::parse(line) else {
             return vec![Send::Log("dropped invalid JSON from the server".into())];
         };
+        if message.get("jsonrpc").and_then(Json::as_str) != Some("2.0") {
+            return vec![Send::Log("dropped a server message that is not 2.0".into())];
+        }
         if message.contains_key("method") {
-            if message.contains_key("result") || message.contains_key("error") {
-                return vec![Send::Log("dropped an ambiguous server message".into())];
-            }
-            // A server request or notification; its id is left as sent.
-            for (key, value) in message.iter_mut() {
-                if !matches!(key.as_str(), "jsonrpc" | "id" | "method") {
-                    clean(value, false);
-                }
-            }
-            return vec![Send::Client(Json::Object(message).encode())];
+            return self.server_initiated(message);
         }
         let Some(id) = message.get("id").cloned() else {
             return vec![Send::Log("dropped a server response with no id".into())];
@@ -315,26 +457,23 @@ impl<A: Approver> Gate<A> {
             (None, Some(error)) => ("error", error),
             _ => return vec![error(&id, -32603, "malformed server response")],
         };
-        let by_key = matches!(pending.method.as_str(), "tools/call" | "resources/read");
-        clean(&mut body, by_key);
+        match pending.method.as_str() {
+            "tools/call" | "resources/read" => clean(&mut body, true),
+            method if method.ends_with("/list") => clean_list(&mut body),
+            _ => clean(&mut body, false),
+        }
 
         let size = body.encode().len();
         if let Some(call) = pending.call {
+            let mut field = field;
+            let mut over_ceiling = false;
             if size > call.max_output_bytes {
                 let failed = field == "error" || body.get("isError") == Some(&Json::Bool(true));
-                let text = scrub::scrub(&body.encode(), call.max_output_bytes);
-                let content =
-                    Json::object([("type", Json::str("text")), ("text", Json::str(text))]);
-                body = Json::object([
-                    ("content", Json::Array(vec![content])),
-                    ("isError", Json::Bool(failed)),
-                ]);
+                match truncated(&body, failed, call.max_output_bytes) {
+                    Some(result) => (field, body) = ("result", result),
+                    None => over_ceiling = true,
+                }
             }
-            let field = if size > call.max_output_bytes {
-                "result"
-            } else {
-                field
-            };
             let output = body.encode();
             let took = call.started.elapsed();
             if let Err(e) = self.record(
@@ -345,6 +484,9 @@ impl<A: Approver> Gate<A> {
                 took,
             ) {
                 return vec![tool_result(&id, &format!("the call ran, but {e}"), true)];
+            }
+            if over_ceiling {
+                return vec![error(&id, -32603, "response is over the output ceiling")];
             }
             return vec![reply(&id, (field, body))];
         }

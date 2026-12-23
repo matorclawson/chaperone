@@ -35,6 +35,9 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 - The approval prompt needs a terminal the proxy has to itself. A full-screen
   client on the same terminal competes for your keystrokes; with no terminal,
   calls that need approval are denied. Other messages wait while it is asking.
+- Sampling, roots and elicitation are not supported: server requests other than
+  `ping` are refused.
+- Base64 image and audio data is not scanned.
 - Only stdio MCP is handled, not HTTP. The server's stderr is not scrubbed.
 - Redacting by field name can change the type of a value (a numeric `tokens`
   field becomes a string).

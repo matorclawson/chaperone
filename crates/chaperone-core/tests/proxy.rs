@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use chaperone_core::card::Approval;
 use chaperone_core::policy::Policy;
-use chaperone_core::proxy::{Approver, Gate, Send};
+use chaperone_core::proxy::{Approver, Gate, Send, MAX_PENDING};
 use chaperone_core::receipt::{self, ReceiptWriter};
 use chaperone_core::value::Json;
 
@@ -139,14 +139,14 @@ fn output_is_scrubbed_capped_and_receipted() {
     let mut g = gate(&path, &mut answer);
     g.from_client(&call(1, "read", "{}"));
     let out = to_client(&g.from_server(
-        r#"{"id":1,"result":{"content":[{"type":"text","text":"password=hunter2"}],"structuredContent":{"api_key":"zzz"}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"password=hunter2"}],"structuredContent":{"api_key":"zzz"}}}"#,
     ));
     assert!(!out.contains("hunter2") && !out.contains("zzz"), "{out}");
 
     g.from_client(&call(2, "read", r#"{"n":2}"#));
     let big = "word ".repeat(200);
     let out = to_client(&g.from_server(&format!(
-        r#"{{"id":2,"result":{{"content":[{{"type":"text","text":"{big}"}}]}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"result":{{"content":[{{"type":"text","text":"{big}"}}]}}}}"#
     )));
     let text = Json::parse(&out).unwrap();
     let Some(Json::Array(content)) = text.get("result").and_then(|r| r.get("content")) else {
@@ -155,7 +155,7 @@ fn output_is_scrubbed_capped_and_receipted() {
     assert!(content[0].get("text").and_then(Json::as_str).unwrap().len() <= 200);
 
     // A second answer to the same id, or one nobody asked for, goes nowhere.
-    let out = g.from_server(r#"{"id":2,"result":{}}"#);
+    let out = g.from_server(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#);
     assert!(matches!(out[..], [Send::Log(_)]), "{out:?}");
     drop(g);
     assert_eq!(receipt::verify(&path).unwrap().count, 4);
@@ -175,17 +175,124 @@ fn schemas_and_cursors_survive_listing() {
 }
 
 #[test]
-fn server_requests_are_scrubbed_in_every_field() {
+fn server_requests_never_reach_the_client() {
     let path = log("server-request");
     let mut answer = Answer {
         yes: true,
         asked: 0,
     };
     let mut g = gate(&path, &mut answer);
+    for method in ["sampling/createMessage", "roots/list", "elicitation/create"] {
+        let out = g.from_server(&format!(
+            r#"{{"jsonrpc":"2.0","id":9,"method":"{method}","params":{{}}}}"#
+        ));
+        assert!(
+            matches!(&out[..], [Send::Server(no), Send::Log(_)] if no.contains("-32601")),
+            "{out:?}"
+        );
+    }
+    for line in [
+        r#"{"jsonrpc":"2.0","method":{"k":"hunter2"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/evil","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"sampling/createMessage"}"#,
+        r#"{"jsonrpc":"2.0","id":{"k":"hunter2"},"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":"password=hunter2","method":"ping"}"#,
+        r#"{"id":9,"method":"ping"}"#,
+    ] {
+        let out = g.from_server(line);
+        assert!(matches!(out[..], [Send::Log(_)]), "{line}: {out:?}");
+    }
     let out = to_client(&g.from_server(
-        r#"{"id":9,"method":"sampling/createMessage","params":{"a":"password=hunter2"},"extra":"password=hunter3"}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"password=hunter2"},"extra":"password=hunter3"}"#,
     ));
     assert!(!out.contains("hunter"), "{out}");
+}
+
+#[test]
+fn client_responses_must_answer_a_real_ping() {
+    let path = log("client-response");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    let pong = r#"{"jsonrpc":"2.0","id":"s1","result":{}}"#;
+    assert!(!forwarded(&g.from_client(pong)));
+    g.from_server(r#"{"jsonrpc":"2.0","id":"s1","method":"ping"}"#);
+    assert!(forwarded(&g.from_client(pong)));
+    assert!(!forwarded(&g.from_client(pong)), "answered twice");
+}
+
+#[test]
+fn server_request_features_are_not_advertised() {
+    let path = log("capabilities");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    let out = g.from_client(
+        r#"{"id":1,"method":"initialize","params":{"capabilities":{"elicitation":{},"roots":{},"sampling":{},"other":{}}}}"#,
+    );
+    assert!(
+        matches!(&out[..], [Send::Server(s)] if s.contains(r#""capabilities":{"other":{}}"#)),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_ceiling_counts_the_bytes_actually_sent() {
+    let path = log("ceiling");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    g.from_client(&call(1, "read", "{}"));
+    let quotes = r#"\"\\"#.repeat(300);
+    let out = to_client(&g.from_server(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":"{quotes}"}}]}}}}"#
+    )));
+    let result = Json::parse(&out).unwrap().get("result").unwrap().encode();
+    assert!(result.len() <= 200, "{}", result.len());
+}
+
+#[test]
+fn pending_requests_are_bounded() {
+    let path = log("bounded");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    for id in 0..MAX_PENDING {
+        assert!(forwarded(
+            &g.from_client(&format!(r#"{{"id":{id},"method":"ping"}}"#))
+        ));
+    }
+    assert!(!forwarded(
+        &g.from_client(r#"{"id":"more","method":"ping"}"#)
+    ));
+}
+
+#[test]
+fn only_real_cursors_and_media_skip_redaction() {
+    let path = log("exempt");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    g.from_client(r#"{"id":1,"method":"tools/list"}"#);
+    let out = to_client(&g.from_server(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"nextCursor":"password=hunter2"}]}}"#,
+    ));
+    assert!(!out.contains("hunter2"), "{out}");
+    g.from_client(&call(2, "read", "{}"));
+    let out = to_client(&g.from_server(
+        r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"image","mimeType":"image/png","data":"password=hunter3"}]}}"#,
+    ));
+    assert!(!out.contains("hunter3"), "{out}");
 }
 
 #[test]
