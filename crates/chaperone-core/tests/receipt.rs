@@ -109,6 +109,17 @@ fn tool_length_is_counted_in_characters() {
 }
 
 #[test]
+fn new_log_directories_are_created_and_synced() {
+    let root = std::env::temp_dir().join(format!("chaperone-{}-dirs", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dir = root.join("a/b");
+    receipt::create_dir_durably(&dir).unwrap();
+    receipt::create_dir_durably(&dir).unwrap();
+    ReceiptWriter::open(&dir.join("r.jsonl")).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn independent_fixture_verifies() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
