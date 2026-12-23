@@ -287,8 +287,18 @@ fn many_waiting_calls_all_get_both_receipts() {
 
 #[test]
 fn a_batch_of_large_calls_drops_nothing() {
+    large_calls_all_arrive("large", &"a ".repeat(1024 * 1024));
+}
+
+/// Each two-byte `\\b` is forwarded as the six-byte `\\u0008`.
+#[test]
+fn a_batch_of_calls_that_grow_when_forwarded_drops_nothing() {
+    large_calls_all_arrive("grow", &"\\b".repeat(1024 * 1024));
+}
+
+fn large_calls_all_arrive(name: &str, filler: &str) {
     const CALLS: usize = 24;
-    let dir = std::env::temp_dir().join(format!("chaperone-{}-large", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let policy = dir.join("chaperone.yaml");
     let receipts = dir.join("receipts.jsonl");
@@ -321,7 +331,7 @@ for line in sys.stdin.buffer:
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let filler = "a ".repeat(1024 * 1024);
+    let filler = filler.to_string();
     let mut stdin = child.stdin.take().unwrap();
     let writer = std::thread::spawn(move || {
         (0..CALLS).try_for_each(|i| {

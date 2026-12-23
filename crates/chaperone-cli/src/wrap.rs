@@ -347,9 +347,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         let mut bytes = 0;
         let mut sent = Ok(());
         while let Some(event) = next.take() {
-            if let Event::Client(line) | Event::Server(line) = &event {
-                bytes += line.len();
-            }
+            let before;
             match event {
                 Event::Client(line) => {
                     if gate.will_ask(&line) {
@@ -358,11 +356,22 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
                             break;
                         }
                     }
+                    before = held.len();
                     held.extend(gate.from_client(&line));
                 }
-                Event::Server(line) => held.extend(gate.from_server(&line)),
-                _ => {}
+                Event::Server(line) => {
+                    before = held.len();
+                    held.extend(gate.from_server(&line));
+                }
+                _ => before = held.len(),
             }
+            // What will be sent, which can be larger than what arrived.
+            bytes += held[before..]
+                .iter()
+                .map(|out| match out {
+                    Send::Server(line) | Send::Client(line) | Send::Log(line) => line.len(),
+                })
+                .sum::<usize>();
             batched += 1;
             // The size limit keeps what is held within what the server's
             // queue accepts on release.
