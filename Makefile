@@ -22,7 +22,7 @@ no-deps:
 # The wrappers, against the binary this cargo invocation reports it built,
 # wherever the target directory is.
 bindings:
-	bin="$$(cargo build --locked --offline -p chaperone-cli --message-format=json-render-diagnostics | python3 -I -c 'import json, sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")), "")')" \
+	bin="$$(cargo build --locked --offline -p chaperone-cli --message-format=json-render-diagnostics | python3 -I -c 'import json, sys; print(next((m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")), ""))')" \
 	&& test -x "$$bin" \
 	&& CHAPERONE_BIN="$$bin" PYTHONPATH=bindings/python python3 -B -m unittest discover -s bindings/python/tests \
 	&& CHAPERONE_BIN="$$bin" node --test bindings/js/test/index.test.js
