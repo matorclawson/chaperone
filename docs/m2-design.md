@@ -1,0 +1,52 @@
+# Chaperone M2 design
+
+**Status** — Chaperone-maintainer relayed the architect's December 23 ruling that cards, the Revolut pack and group commit are M2. CHAPERONE-SOW-01 §4 still lists cards and the first packs under M3. The first M2 fixture slice is open. [PR #5](https://github.com/rodriveracom/chaperone/pull/5)
+
+## Approval cards
+
+Publish versioned Chaperone intervention and result contracts alongside the vendored zeocore schemas. The existing zeocore approval card is display-only. `@chaperone/cards` renders validated card data and submits decisions to the runtime. Terminal and loopback web approvals use the same asynchronous runtime state. The web adapter requires local session authentication and origin and CSRF checks on decision requests.
+
+The runtime prepares a bounded action summary and binds the pending approval to the authenticated actor, session, connector/account, tool, normalized arguments, policy revision and expiry. Approve Once consumes the pending approval atomically. Deny and expiry close it. Edit supersedes it and creates a fresh request after argument validation and policy evaluation. A call that cannot present a safe, intelligible summary stays denied.
+
+The architect approved standard crypto crates for signing challenges. Keep the challenge and raw inputs out of logs and result cards. A result card reports the outcome, attempt ID and hash of its durable terminal receipt. If terminal recording fails after dispatch, show a runtime error indicating that the outcome requires reconciliation.
+
+## Revolut pack and OpenDynamics
+
+Ship `chaperone-pack-revolut` separately from the core binary. The first slice reads accounts and transaction pages with scoped credentials supplied by the runtime. Preserve decimal money, currency, stable transaction IDs, UTC timestamps and the `next_to` continuation. Treat a non-advancing or oversized page as an explicit error. Verify completeness at timestamp boundaries before advancing the import checkpoint.
+
+The proposed schema pin is zeocore commit `d4a12fa6c881c0a1f4e8a14e3a3c01e90a3b5b65`, under `contracts/zeocore-v1/`.
+
+| Source schema | SHA-256 |
+| --- | --- |
+| `revolut.account.schema.json` | `b3a0a7bd6b80de7ce9329f4e1ada95caafd21dacd7bb155c3b46176faa2c0cbd` |
+| `revolut.transaction-page.schema.json` | `9b1a0268de9ac35a16a5f3d70659aa7e0d0c516d75efbb6aa0548b8ace641ef6` |
+
+Chaperone and OpenDynamics co-own the import check, as recorded in PR #5. Validate fixture imports first, then exercise the same contract in the Revolut sandbox. Cover restart and overlapping pages with transaction-ID deduplication and verify balance and currency fidelity. Keep raw banking data out of approval cards and receipts. Use a synthetic write tool to test approval and result cards independently of the read-only pack. [PR #5](https://github.com/rodriveracom/chaperone/pull/5)
+
+### OpenDynamics import acceptance
+
+PR #5 at `a77358b` supplies two accounts, three overlapping transaction pages, an expected merge and two synthetic card vectors. The vendored Revolut schemas match the pin above byte for byte. `make contracts` passed on macOS and Linux. An independent Draft 2020-12 validator accepted the seven account, page and card objects, and all six permutations of the three pages produced the expected transaction projection. The card vectors establish schema compatibility. Runtime tests still need to prove approval consumption and receipt binding.
+
+For each account and listing window, persist the transaction updates and the continuation checkpoint atomically. Replay a committed page and verify the same per-currency completed-leg totals. Force a failure before the checkpoint commits, restart from the saved cursor and verify the same result. Compare timestamps as instants. A newer `updated_at` replaces the earlier observation, and an exact duplicate leaves the stored row unchanged. For a shared transaction ID and equal `updated_at` with divergent normalized data, surface a reconciliation error and leave the checkpoint available for retry. PR #5's helper currently keeps the first observation in that case. Include a fixture for the conflict and verify that reversing arrival order produces the same error.
+
+Exercise a full page whose oldest timestamp is shared by multiple transactions. If the provider cursor cannot establish completeness across that boundary, surface the incomplete window and retain the checkpoint. Include a stable transaction-ID secondary sort in fixture comparisons when creation times tie. Keep decimal amounts and currencies exact, and compare completed-leg totals independently from account balances.
+
+[Revolut transaction retrieval](https://developer.revolut.com/docs/guides/manage-accounts/accounts-and-transactions/retrieve-transactions) · [Revolut sandbox setup](https://developer.revolut.com/docs/guides/manage-accounts/get-started/make-your-first-api-request)
+
+## Durable group commit
+
+Introduce `chaperone.side-effect-receipt/v2` with explicit `gate`, `intent` and `result` phases, an attempt ID distinct from the idempotency key, and typed outcomes. Attempts to perform the same action share a retry key and have different attempt IDs. Use one schema version per file and retain verification of existing v1 chains. The canonical encoding, an independent fixture and verifier compatibility ship with the contract.
+
+One writer owns the ordered chain and admits work through bounded queues. Cap batches by bytes, record count and oldest wait time. A durable intent acknowledgment permits dispatch. A durable result acknowledgment permits returning the result or rendering a result card. One flush may cover intents and results from different calls. The two records for a single call cross separate flush barriers. Prepare the log and persist any new directory entries before acknowledging the first intent.
+
+[Linux fsync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+On a write or flush failure, fail the batch and poison the writer. On restart, verify the log before accepting work. An intent with no verified result is uncertain and requires reconciliation. An automatic retry could duplicate the side effect. Exercise partial writes, process exit before and after each durability acknowledgment, dispatch with no response, sync failure and duplicate approval. Check that restart identifies unresolved attempts and that no result is released before its receipt commits.
+
+The architect ruled that the **<1 ms durable p50** target applies under concurrent load and that serial calls retain their durability guarantees. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Use the M1 echo-tool fixture and start with 1, 8 and 32 calls in flight. Report p50/p95/p99 and throughput, and record concurrency, batch size, sync timings, OS and filesystem. Measure through the client-visible response, including queueing and both durability acknowledgments.
+
+## Delivery order
+
+1. Define the concurrent benchmark workload and select the challenge library. Land the M1 durability and queue fixes.
+2. Freeze the v2 receipt contract, approval state transitions and the Revolut contract pins. Develop the writer, card adapters and pack against those interfaces.
+3. Run the crash and approval checks with the synthetic tool and run the OpenDynamics fixture and sandbox imports. Publish the serial and concurrent durable benchmark results.
