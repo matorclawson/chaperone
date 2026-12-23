@@ -80,6 +80,40 @@ fn a_reopened_log_keeps_each_attempt_where_it_was() {
 }
 
 #[test]
+fn the_writer_extends_the_contract_fixture_without_changing_its_attempts() {
+    let fixture = include_bytes!("../../../contracts/chaperone-v2/fixtures/interleaved.jsonl");
+    let log = Temp::new("contract");
+    std::fs::write(&log.0, fixture).unwrap();
+    let original = receipt::inspect(&log.0).unwrap();
+    let id = new_attempt_id().unwrap();
+
+    let mut writer = ReceiptWriter::open_v2(&log.0).unwrap();
+    assert_eq!(writer.head(), &original.head);
+    assert!(!writer.uncommitted());
+    let intent = writer.append_step(&step(&id, Outcome::Authorized)).unwrap();
+    assert_eq!(intent.count, original.head.count + 1);
+    assert!(writer.uncommitted());
+    writer.commit().unwrap();
+    assert!(!writer.uncommitted());
+    drop(writer);
+
+    let mut writer = ReceiptWriter::open_v2(&log.0).unwrap();
+    assert_eq!(writer.head(), &intent);
+    let result = writer
+        .append_step(&step(&id, Outcome::NotDispatched))
+        .unwrap();
+    writer.commit().unwrap();
+
+    let bytes = std::fs::read(&log.0).unwrap();
+    assert!(bytes.starts_with(fixture));
+    let report = receipt::inspect(&log.0).unwrap();
+    assert_eq!(report.head, result);
+    assert_eq!(report.head.count, original.head.count + 2);
+    assert_eq!(report.unresolved, original.unresolved);
+    assert_eq!(report.uncertain, original.uncertain);
+}
+
+#[test]
 fn refused_records_leave_the_log_and_writer_usable() {
     let log = Temp::new("refused");
     let id = new_attempt_id().unwrap();
