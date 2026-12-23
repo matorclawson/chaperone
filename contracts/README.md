@@ -18,3 +18,8 @@ against these files yet. Two gaps are open:
 ## `chaperone-v1/`
 
 Schemas Chaperone owns.
+
+## `chaperone-v2/`
+
+Proposed receipt v2 and approval and result cards. Nothing in the runtime
+writes or reads them yet.
