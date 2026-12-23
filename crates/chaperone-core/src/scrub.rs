@@ -1,0 +1,332 @@
+//! Secret and PII redaction, then a hard output ceiling.
+//!
+//! Redaction runs before truncation so that a cut can never leave half of a
+//! secret that no longer matches. Detection is heuristic: it lowers the chance
+//! of a leak and cannot prove there is none.
+
+pub const TRUNCATION_MARKER: &str = "\n[chaperone: output truncated]";
+
+type Span = (usize, usize, &'static str);
+
+const PREFIXES: &[&str] = &[
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "rk_test_",
+    "whsec_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxr-",
+    "xapp-",
+    "AKIA",
+    "ASIA",
+    "AIza",
+    "ya29.",
+    "npm_",
+    "pypi-",
+    "hf_",
+];
+
+const SENSITIVE: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "api-key",
+    "authorization",
+    "private_key",
+    "access_key",
+    "cookie",
+];
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"+/=_-.".contains(&b)
+}
+
+fn run_end(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
+    from + b[from..].iter().take_while(|&&c| keep(c)).count()
+}
+
+/// Maximal runs of bytes satisfying `keep`.
+fn runs<'a>(
+    b: &'a [u8],
+    keep: impl Fn(u8) -> bool + Copy + 'a,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < b.len() && !keep(b[i]) {
+            i += 1;
+        }
+        if i >= b.len() {
+            return None;
+        }
+        let start = i;
+        i = run_end(b, i, keep);
+        Some((start, i))
+    })
+}
+
+fn pem_blocks(s: &str, out: &mut Vec<Span>) {
+    let mut from = 0;
+    while let Some(p) = s[from..].find("-----BEGIN ") {
+        let start = from + p;
+        let header = s[start..].lines().next().unwrap_or("");
+        if !header.contains("PRIVATE KEY") {
+            from = start + 11;
+            continue;
+        }
+        // An unterminated block is redacted to the end.
+        let end = s[start..]
+            .find("-----END ")
+            .and_then(|e| {
+                let tail = start + e + 9;
+                s[tail..].find("-----").map(|d| tail + d + 5)
+            })
+            .unwrap_or(s.len());
+        out.push((start, end, "private-key"));
+        from = end;
+    }
+}
+
+fn entropy(t: &[u8]) -> f64 {
+    let mut counts = [0u32; 256];
+    for &c in t {
+        counts[c as usize] += 1;
+    }
+    let len = t.len() as f64;
+    counts
+        .iter()
+        .filter(|&&n| n > 0)
+        .map(|&n| {
+            let p = f64::from(n) / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+fn tokens(s: &str, out: &mut Vec<Span>) {
+    let b = s.as_bytes();
+    for (start, end) in runs(b, is_token) {
+        let t = &s[start..end];
+        // A prefix counts at the start of a token or after a separator.
+        let prefixed = PREFIXES.iter().find_map(|p| {
+            t.match_indices(p)
+                .find(|&(i, _)| {
+                    (i == 0 || !t.as_bytes()[i - 1].is_ascii_alphanumeric())
+                        && t.len() - i >= p.len() + 8
+                })
+                .map(|(i, _)| i)
+        });
+        if let Some(i) = prefixed {
+            out.push((start + i, end, "token"));
+        } else if t.starts_with("eyJ") && t.matches('.').count() >= 2 {
+            out.push((start, end, "jwt"));
+        } else if t.len() >= 32
+            && t.bytes().any(|c| c.is_ascii_lowercase())
+            && t.bytes().any(|c| c.is_ascii_uppercase())
+            && t.bytes().any(|c| c.is_ascii_digit())
+            && entropy(t.as_bytes()) >= 4.2
+        {
+            out.push((start, end, "high-entropy"));
+        }
+    }
+}
+
+/// End of the `[...]` or `{...}` opening at `from`; the end of input if it never
+/// closes.
+fn bracket_end(b: &[u8], from: usize) -> usize {
+    let (mut depth, mut quoted, mut i) = (0usize, false, from);
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => depth += 1,
+            b']' | b'}' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// `key=value`, `"key": "value"`, `Header: value` and `--flag value`, also when
+/// the quotes are escaped because the JSON sits inside a string.
+fn assignments(s: &str, out: &mut Vec<Span>) {
+    let b = s.as_bytes();
+    let lower = s.to_ascii_lowercase();
+    let space = |c: u8| c == b' ' || c == b'\t';
+    let backslash = |c: u8| c == b'\\';
+    let mut covered = 0;
+    for (start, end) in runs(b, |c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+        let key = &lower[start..end];
+        // Skipping keys inside a redacted value also keeps this linear.
+        if start < covered || !SENSITIVE.iter().any(|w| key.contains(w)) {
+            continue;
+        }
+        let mut i = run_end(b, end, backslash);
+        if i < b.len() && b"\"'".contains(&b[i]) {
+            i += 1;
+        }
+        let gap = i;
+        i = run_end(b, i, space);
+        if i < b.len() && b":=".contains(&b[i]) {
+            i = run_end(b, i + 1, space);
+        } else if !(key.starts_with("--") && i > gap) {
+            continue;
+        }
+        let value = i;
+        i = run_end(b, i, backslash);
+        if i >= b.len() {
+            continue;
+        }
+        let escaped = i > value;
+        let (from, to) = if b"\"'".contains(&b[i]) {
+            let quote = b[i];
+            let mut j = i + 1;
+            while j < b.len() && b[j] != quote && b[j] != b'\n' && !(escaped && b[j] == b'\\') {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            (i + 1, j.min(b.len()))
+        } else if b"[{".contains(&b[i]) {
+            (i, bracket_end(b, i))
+        } else if key.contains("authorization") || key.contains("cookie") {
+            (i, run_end(b, i, |c| c != b'\n' && c != b'\r'))
+        } else {
+            (i, run_end(b, i, |c| !b" \t\r\n,;&\"'}".contains(&c)))
+        };
+        // An escape can step past a multi-byte character; round up.
+        let to = (to..=s.len())
+            .find(|&k| s.is_char_boundary(k))
+            .unwrap_or(s.len());
+        if to > from {
+            out.push((from, to, "secret"));
+            covered = to;
+        }
+    }
+    for (p, _) in lower.match_indices("bearer ") {
+        let from = p + 7;
+        let to = run_end(b, from, |c| is_token(c) || c == b'~');
+        if to - from >= 8 {
+            out.push((from, to, "token"));
+        }
+    }
+}
+
+fn url_passwords(s: &str, out: &mut Vec<Span>) {
+    for (p, _) in s.match_indices("://") {
+        let from = p + 3;
+        let end = run_end(s.as_bytes(), from, |c| !b"/?# \t\r\n\"'".contains(&c));
+        let authority = &s[from..end];
+        if let Some(at) = authority.rfind('@') {
+            out.push((from, from + at, "url-credential"));
+        }
+    }
+}
+
+fn emails(s: &str, out: &mut Vec<Span>) {
+    let part = |c: u8| c.is_ascii_alphanumeric() || b"._%+-@".contains(&c);
+    for (start, end) in runs(s.as_bytes(), part) {
+        let t = s[start..end].trim_end_matches('.');
+        if let Some((local, domain)) = t.split_once('@') {
+            let tld = domain.rsplit_once('.').map(|(_, tld)| tld).unwrap_or("");
+            if !local.is_empty()
+                && !domain.contains('@')
+                && tld.len() >= 2
+                && tld.bytes().all(|c| c.is_ascii_alphabetic())
+            {
+                out.push((start, start + t.len(), "email"));
+            }
+        }
+    }
+}
+
+/// 13 to 19 digits, optionally grouped by spaces or dashes, passing Luhn.
+fn cards(s: &str, out: &mut Vec<Span>) {
+    let b = s.as_bytes();
+    for (start, end) in runs(b, |c| c.is_ascii_digit() || c == b' ' || c == b'-') {
+        let digits: Vec<(usize, u32)> = (start..end)
+            .filter(|&i| b[i].is_ascii_digit())
+            .map(|i| (i, u32::from(b[i] - b'0')))
+            .collect();
+        if !(13..=19).contains(&digits.len()) {
+            continue;
+        }
+        let sum: u32 = digits
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, &(_, d))| match i % 2 {
+                0 => d,
+                _ if d > 4 => d * 2 - 9,
+                _ => d * 2,
+            })
+            .sum();
+        if sum.is_multiple_of(10) {
+            out.push((digits[0].0, digits[digits.len() - 1].0 + 1, "card-number"));
+        }
+    }
+}
+
+/// Replaces every detected secret with `[REDACTED:<kind>]`.
+pub fn redact(s: &str) -> String {
+    let mut spans = Vec::new();
+    pem_blocks(s, &mut spans);
+    tokens(s, &mut spans);
+    assignments(s, &mut spans);
+    url_passwords(s, &mut spans);
+    emails(s, &mut spans);
+    cards(s, &mut spans);
+    spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+
+    let mut merged: Vec<Span> = Vec::new();
+    for (start, end, kind) in spans {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end, kind)),
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut done = 0;
+    for (start, end, kind) in merged {
+        out.push_str(&s[done..start]);
+        out.push_str(&format!("[REDACTED:{kind}]"));
+        done = end;
+    }
+    out.push_str(&s[done..]);
+    out
+}
+
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Redacts, then limits the result to `max_bytes`, marker included.
+pub fn scrub(s: &str, max_bytes: usize) -> String {
+    let mut out = redact(s);
+    if out.len() <= max_bytes {
+        return out;
+    }
+    let marker = &TRUNCATION_MARKER[..max_bytes.min(TRUNCATION_MARKER.len())];
+    out.truncate(floor_boundary(&out, max_bytes - marker.len()));
+    out.push_str(marker);
+    out
+}

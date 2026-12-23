@@ -1,0 +1,245 @@
+//! Hash-chained JSONL side-effect receipts
+//! (`contracts/chaperone-v1/side-effect-receipt-v1.schema.json`).
+//!
+//! Each line commits to the one before it, so an edit, removal or reorder in
+//! the middle is detected. Cutting lines off the end, or rewriting the whole
+//! file, is only detected by comparing with a head hash kept elsewhere.
+
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json::{self, Object, Value};
+use crate::policy::Decision;
+use crate::sha256;
+
+pub const SCHEMA: &str = "chaperone.side-effect-receipt/v1";
+pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const MAX_LINE: u64 = 16 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Event<'a> {
+    pub tool: &'a str,
+    pub input: &'a [u8],
+    /// `None` when the tool did not run.
+    pub output: Option<&'a [u8]>,
+    pub decision: Decision,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub count: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug)]
+pub enum ReceiptError {
+    Io(io::Error),
+    /// 1-based line where the chain stops being valid.
+    Corrupt {
+        line: u64,
+        reason: &'static str,
+    },
+    InvalidTool,
+    /// Another writer holds the log.
+    Locked,
+    /// An earlier write failed; the log must be verified and reopened.
+    Poisoned,
+}
+
+impl fmt::Display for ReceiptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "receipt log: {e}"),
+            Self::Corrupt { line, reason } => write!(f, "receipt log line {line}: {reason}"),
+            Self::InvalidTool => write!(f, "tool name must be 1..=256 bytes"),
+            Self::Locked => write!(f, "receipt log is held by another writer"),
+            Self::Poisoned => write!(f, "receipt writer failed earlier; reopen the log"),
+        }
+    }
+}
+
+impl std::error::Error for ReceiptError {}
+
+impl From<io::Error> for ReceiptError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Stable for the same tool and the same input bytes.
+pub fn idempotency_key(tool: &str, input: &[u8]) -> String {
+    let mut data = (tool.len() as u64).to_be_bytes().to_vec();
+    data.extend_from_slice(tool.as_bytes());
+    data.extend_from_slice(input);
+    sha256::hex(&data)
+}
+
+fn timestamp(unix_seconds: u64) -> String {
+    let (days, secs) = (unix_seconds / 86_400, unix_seconds % 86_400);
+    // Howard Hinnant's civil_from_days, for days since 1970-01-01.
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+fn check_line(line: &str, head: &Head) -> Result<String, &'static str> {
+    let mut obj = json::decode_canonical(line).ok_or("not a canonical receipt")?;
+    let Some(Value::Str(claimed)) = obj.remove("receipt_sha256") else {
+        return Err("missing receipt_sha256");
+    };
+    if sha256::hex(json::encode(&obj).as_bytes()) != claimed {
+        return Err("hash does not match content");
+    }
+    if obj.get("schema") != Some(&Value::Str(SCHEMA.into())) {
+        return Err("unknown schema");
+    }
+    if obj.get("seq") != Some(&Value::Int(head.count)) {
+        return Err("sequence break");
+    }
+    if obj.get("prev_sha256") != Some(&Value::Str(head.sha256.clone())) {
+        return Err("chain break");
+    }
+    Ok(claimed)
+}
+
+fn verify_reader(reader: impl Read) -> Result<Head, ReceiptError> {
+    let mut reader = BufReader::new(reader);
+    let mut head = Head {
+        count: 0,
+        sha256: GENESIS.into(),
+    };
+    loop {
+        let line = head.count + 1;
+        let corrupt = |reason| ReceiptError::Corrupt { line, reason };
+        let mut buf = Vec::new();
+        reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf)?;
+        if buf.is_empty() {
+            return Ok(head);
+        }
+        if buf.pop() != Some(b'\n') {
+            return Err(corrupt("incomplete or oversized line"));
+        }
+        let text = std::str::from_utf8(&buf).map_err(|_| corrupt("not UTF-8"))?;
+        head.sha256 = check_line(text, &head).map_err(corrupt)?;
+        head.count = line;
+    }
+}
+
+/// Checks the whole chain and returns its head.
+pub fn verify(path: &Path) -> Result<Head, ReceiptError> {
+    verify_reader(File::open(path)?)
+}
+
+#[derive(Debug)]
+pub struct ReceiptWriter {
+    file: File,
+    head: Head,
+    poisoned: bool,
+}
+
+impl ReceiptWriter {
+    /// Opens or creates the log. Refuses a log whose chain does not verify.
+    pub fn open(path: &Path) -> Result<Self, ReceiptError> {
+        let mut options = OpenOptions::new();
+        options.read(true).append(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(path)?;
+        file.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => ReceiptError::Locked,
+            std::fs::TryLockError::Error(e) => ReceiptError::Io(e),
+        })?;
+        file.rewind()?;
+        let head = verify_reader(&file)?;
+        Ok(Self {
+            file,
+            head,
+            poisoned: false,
+        })
+    }
+
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+
+    /// Appends and syncs one receipt. If this fails for an allowed call, the
+    /// caller must not report success.
+    pub fn append(&mut self, event: &Event<'_>) -> Result<Head, ReceiptError> {
+        if self.poisoned {
+            return Err(ReceiptError::Poisoned);
+        }
+        if event.tool.is_empty() || event.tool.len() > 256 {
+            return Err(ReceiptError::InvalidTool);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| io::Error::other("clock is before 1970"))?;
+        let s = |v: &str| Value::Str(v.into());
+        let mut obj: Object = [
+            ("schema", s(SCHEMA)),
+            ("seq", Value::Int(self.head.count)),
+            ("prev_sha256", s(&self.head.sha256)),
+            ("tool", s(event.tool)),
+            ("input_sha256", s(&sha256::hex(event.input))),
+            (
+                "output_sha256",
+                event.output.map_or(Value::Null, |o| s(&sha256::hex(o))),
+            ),
+            ("policy_decision", s(event.decision.as_str())),
+            (
+                "idempotency_key",
+                s(&idempotency_key(event.tool, event.input)),
+            ),
+            ("duration_ms", Value::Int(event.duration_ms)),
+            ("timestamp", s(&timestamp(now.as_secs()))),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let hash = sha256::hex(json::encode(&obj).as_bytes());
+        obj.insert("receipt_sha256".into(), s(&hash));
+        let mut line = json::encode(&obj);
+        line.push('\n');
+
+        let written = self
+            .file
+            .write_all(line.as_bytes())
+            .and_then(|()| self.file.sync_data());
+        if let Err(e) = written {
+            self.poisoned = true;
+            return Err(e.into());
+        }
+        self.head = Head {
+            count: self.head.count + 1,
+            sha256: hash,
+        };
+        Ok(self.head.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timestamp;
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(timestamp(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(timestamp(1_798_761_599), "2026-12-31T23:59:59Z");
+    }
+}

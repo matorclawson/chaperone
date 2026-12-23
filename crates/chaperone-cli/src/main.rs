@@ -1,0 +1,61 @@
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use chaperone_core::{policy, receipt, scrub};
+
+const USAGE: &str = "usage:
+  chaperone policy check <chaperone.yaml>
+  chaperone receipts verify <log.jsonl>
+  chaperone scrub [--max-bytes N] < input
+  chaperone --version";
+
+const MAX_INPUT: u64 = 16 * 1024 * 1024;
+
+fn scrub_stdin(max: usize) -> Result<(), String> {
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take(MAX_INPUT + 1)
+        .read_to_end(&mut input)
+        .map_err(|e| e.to_string())?;
+    if input.len() as u64 > MAX_INPUT {
+        return Err("input is larger than 16 MiB".into());
+    }
+    let out = scrub::scrub(&String::from_utf8_lossy(&input), max);
+    std::io::stdout()
+        .write_all(out.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+fn run(args: &[&str]) -> Result<(), String> {
+    match args {
+        ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
+        ["policy", "check", path] => {
+            let p = policy::Policy::load(Path::new(path)).map_err(|e| e.to_string())?;
+            println!("ok: {} tool rule(s)", p.tool_count());
+        }
+        ["receipts", "verify", path] => {
+            let head = receipt::verify(Path::new(path)).map_err(|e| e.to_string())?;
+            println!("ok: {} receipt(s), head {}", head.count, head.sha256);
+        }
+        ["scrub"] => scrub_stdin(policy::DEFAULT_MAX_OUTPUT_BYTES)?,
+        ["scrub", "--max-bytes", n] => scrub_stdin(n.parse().map_err(|_| USAGE.to_string())?)?,
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}

@@ -1,0 +1,19 @@
+.PHONY: verify fmt-check lint test contracts no-deps
+
+verify: fmt-check lint test contracts no-deps
+
+fmt-check:
+	cargo fmt --all --check
+
+lint:
+	cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+test:
+	cargo test --workspace --locked --offline
+
+contracts:
+	cd contracts/zeocore-v1 && shasum -a 256 -c SHA256SUMS
+
+# The only packages in the lockfile are the three workspace crates.
+no-deps:
+	test "$$(grep -c '^name = ' Cargo.lock)" -eq 3
