@@ -205,6 +205,32 @@ fn verify_reader(reader: impl Read) -> Result<Head, ReceiptError> {
     }
 }
 
+/// Makes a directory's entries survive a crash; syncing a file alone does not
+/// persist its name.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// `create_dir_all`, with every new directory's entry synced to disk.
+pub fn create_dir_durably(dir: &Path) -> io::Result<()> {
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|d| !d.as_os_str().is_empty() && !d.exists())
+        .collect();
+    std::fs::create_dir_all(dir)?;
+    for made in missing.iter().rev() {
+        sync_dir(made.parent().unwrap_or(made))?;
+    }
+    Ok(())
+}
+
 /// Checks the whole chain and returns its head.
 pub fn verify(path: &Path) -> Result<Head, ReceiptError> {
     verify_reader(File::open(path)?)
@@ -231,6 +257,9 @@ impl ReceiptWriter {
         })?;
         file.rewind()?;
         let head = verify_reader(&file)?;
+        // The log and its name are on disk before any receipt is relied on.
+        file.sync_all()?;
+        sync_dir(path.parent().unwrap_or(Path::new(".")))?;
         Ok(Self {
             file,
             head,

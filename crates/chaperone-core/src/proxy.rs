@@ -83,6 +83,7 @@ pub struct Gate<A> {
     /// Ids of server `ping`s the client has not answered.
     server_pings: HashSet<String>,
     cards: u64,
+    pass_media: bool,
 }
 
 fn reply(id: &Json, body: (&str, Json)) -> Send {
@@ -110,16 +111,12 @@ fn tool_result(id: &Json, text: &str, is_error: bool) -> Send {
     reply(id, ("result", result))
 }
 
-/// Base64 media that the model receives as an image or sound, not as text.
+/// An image or audio block. Its data cannot be scanned for secrets.
 fn is_media(members: &BTreeMap<String, Json>) -> bool {
     let kind = members.get("type").and_then(Json::as_str);
     let mime = members.get("mimeType").and_then(Json::as_str);
     matches!((kind, mime), (Some(k @ ("image" | "audio")), Some(m))
         if m.strip_prefix(k).is_some_and(|rest| rest.starts_with('/')))
-        && members
-            .get("data")
-            .and_then(Json::as_str)
-            .is_some_and(is_base64)
 }
 
 fn is_base64(s: &str) -> bool {
@@ -132,19 +129,31 @@ fn is_base64(s: &str) -> bool {
 }
 
 /// Redacts every string. With `by_key`, a value under a telling key such as
-/// `password` is replaced whole, whatever it looks like.
-fn clean(value: &mut Json, by_key: bool) {
+/// `password` is replaced whole, whatever it looks like. Media is withheld
+/// unless the operator asked for it to pass unscanned.
+fn clean(value: &mut Json, by_key: bool, pass_media: bool) {
+    if matches!(value, Json::Object(m) if is_media(m)) && !pass_media {
+        *value = Json::object([
+            ("type", Json::str("text")),
+            ("text", Json::str("[chaperone: unscanned media withheld]")),
+        ]);
+        return;
+    }
     match value {
         Json::String(s) => *s = scrub::redact(s),
-        Json::Array(items) => items.iter_mut().for_each(|v| clean(v, by_key)),
+        Json::Array(items) => items.iter_mut().for_each(|v| clean(v, by_key, pass_media)),
         Json::Object(members) => {
-            let media = is_media(members);
+            let raw = is_media(members)
+                && members
+                    .get("data")
+                    .and_then(Json::as_str)
+                    .is_some_and(is_base64);
             let old = std::mem::take(members);
             for (key, mut v) in old {
                 if by_key && scrub::is_sensitive_key(&key) && !matches!(v, Json::Null) {
                     v = Json::str("[REDACTED:secret]");
-                } else if !(media && key == "data") {
-                    clean(&mut v, by_key);
+                } else if !(raw && key == "data") {
+                    clean(&mut v, by_key, pass_media);
                 }
                 let mut name = scrub::redact(&key);
                 while members.contains_key(&name) {
@@ -159,12 +168,12 @@ fn clean(value: &mut Json, by_key: bool) {
 
 /// A list result's `nextCursor` is returned to the server as is, so it must
 /// survive. The same name anywhere deeper is ordinary data.
-fn clean_list(body: &mut Json) {
+fn clean_list(body: &mut Json, pass_media: bool) {
     let cursor = match body {
         Json::Object(members) => members.remove("nextCursor"),
         _ => None,
     };
-    clean(body, false);
+    clean(body, false, pass_media);
     if let (Json::Object(members), Some(cursor @ Json::String(_))) = (body, cursor) {
         members.insert("nextCursor".into(), cursor);
     }
@@ -204,7 +213,14 @@ impl<A: Approver> Gate<A> {
             pending: HashMap::new(),
             server_pings: HashSet::new(),
             cards: 0,
+            pass_media: false,
         }
+    }
+
+    /// Lets image and audio data through without scanning it.
+    pub fn pass_media(mut self) -> Self {
+        self.pass_media = true;
+        self
     }
 
     /// Requests forwarded and not yet answered.
@@ -444,7 +460,7 @@ impl<A: Approver> Gate<A> {
             }
             None if SERVER_NOTIFICATIONS.contains(&method.as_str()) => {
                 if let Some(mut params) = message.remove("params") {
-                    clean(&mut params, false);
+                    clean(&mut params, false, self.pass_media);
                     out.insert("params".into(), params);
                 }
             }
@@ -467,18 +483,22 @@ impl<A: Approver> Gate<A> {
         let Some(id) = message.get("id").cloned() else {
             return vec![Send::Log("dropped a server response with no id".into())];
         };
+        // A reply that is not one result or one error answers nothing: the
+        // request stays in flight, and is reported if no real answer follows.
+        if message.contains_key("result") == message.contains_key("error") {
+            return vec![Send::Log("dropped a malformed server response".into())];
+        }
         let Some(pending) = self.pending.remove(&id.encode()) else {
             return vec![Send::Log("dropped an unrequested server response".into())];
         };
         let (field, mut body) = match (message.remove("result"), message.remove("error")) {
-            (Some(result), None) => ("result", result),
-            (None, Some(error)) => ("error", error),
-            _ => return vec![error(&id, -32603, "malformed server response")],
+            (Some(result), _) => ("result", result),
+            (None, error) => ("error", error.unwrap_or(Json::Null)),
         };
         match pending.method.as_str() {
-            "tools/call" | "resources/read" => clean(&mut body, true),
-            method if method.ends_with("/list") => clean_list(&mut body),
-            _ => clean(&mut body, false),
+            "tools/call" | "resources/read" => clean(&mut body, true, self.pass_media),
+            method if method.ends_with("/list") => clean_list(&mut body, self.pass_media),
+            _ => clean(&mut body, false, self.pass_media),
         }
 
         let size = body.encode().len();

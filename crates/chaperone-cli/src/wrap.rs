@@ -4,34 +4,28 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::card::{Approval, APPROVAL_SECONDS};
 use chaperone_core::policy::Policy;
 use chaperone_core::proxy::{Approver, Gate, Send};
-use chaperone_core::receipt::ReceiptWriter;
+use chaperone_core::receipt::{self, ReceiptWriter};
+use chaperone_core::scrub;
+
+use crate::queue::{Event, Peer, Queues};
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 /// How long the server gets to answer and exit after the client leaves.
 const GRACE: Duration = Duration::from_secs(5);
 
-enum Line {
-    Client(String),
-    Server(String),
-    ClientEnd,
-    ServerEnd,
-    Broken(&'static str),
-}
+/// Longest server diagnostic line that is scrubbed and shown.
+const MAX_LOG_LINE: u64 = 64 * 1024;
 
-/// Reads bounded lines into the channel until the stream ends.
-fn pump(
-    from: impl Read + std::marker::Send + 'static,
-    to: Sender<Line>,
-    wrap: fn(String) -> Line,
-    end: Line,
-) {
+/// Reads bounded lines into a queue until the stream ends.
+fn pump(from: impl Read + std::marker::Send + 'static, queues: Arc<Queues>, peer: Peer) {
     thread::spawn(move || {
         let mut from = BufReader::new(from);
         loop {
@@ -39,8 +33,7 @@ fn pump(
             match (&mut from).take(MAX_LINE).read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) if n as u64 == MAX_LINE && buf.last() != Some(&b'\n') => {
-                    let _ = to.send(Line::Broken("a message is larger than 16 MiB"));
-                    return;
+                    return queues.broken("a message is larger than 16 MiB");
                 }
                 Ok(_) => {}
             }
@@ -51,13 +44,49 @@ fn pump(
                 continue;
             }
             // Invalid UTF-8 becomes a line the gate rejects as JSON.
-            let line = String::from_utf8(buf).unwrap_or_default();
-            if to.send(wrap(line)).is_err() {
-                return;
-            }
+            queues.received(peer, String::from_utf8(buf).unwrap_or_default());
         }
-        let _ = to.send(end);
+        queues.ended(peer);
     });
+}
+
+/// Shows the server's stderr with secrets redacted, line by line. A private key
+/// block and an over-long line are withheld whole.
+fn scrub_log(from: impl Read + std::marker::Send + 'static) -> Receiver<()> {
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let (mut in_key, mut in_long) = (false, false);
+        loop {
+            let mut buf = Vec::new();
+            match (&mut from).take(MAX_LOG_LINE).read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let complete = buf.last() == Some(&b'\n');
+            let long = !complete && buf.len() as u64 == MAX_LOG_LINE;
+            if in_long || long {
+                if !in_long {
+                    eprintln!("chaperone: withheld an over-long server log line");
+                }
+                in_long = !complete;
+                continue;
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim_end();
+            if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
+                in_key = true;
+                eprintln!("[REDACTED:private-key]");
+            }
+            if in_key {
+                in_key = !line.contains("-----END ");
+                continue;
+            }
+            eprintln!("{}", scrub::redact(line));
+        }
+        let _ = done.send(());
+    });
+    finished
 }
 
 /// Asks on the controlling terminal; stdin and stdout belong to the protocol.
@@ -134,7 +163,7 @@ fn default_receipts() -> Result<PathBuf, String> {
     } else {
         ".local/state/chaperone"
     });
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    receipt::create_dir_durably(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock is before 1970")?;
@@ -148,6 +177,7 @@ fn default_receipts() -> Result<PathBuf, String> {
 pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     let mut policy = None;
     let mut receipts = None;
+    let (mut pass_stderr, mut pass_media) = (false, false);
     let mut rest = args;
     let command = loop {
         match rest {
@@ -157,6 +187,14 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--pass-server-stderr", more @ ..] => {
+                pass_stderr = true;
+                rest = more;
+            }
+            ["--pass-media", more @ ..] => {
+                pass_media = true;
                 rest = more;
             }
             ["--", command @ ..] if !command.is_empty() => break command,
@@ -181,6 +219,11 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         .args(&command[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(if pass_stderr {
+            Stdio::inherit()
+        } else {
+            Stdio::piped()
+        })
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", command[0]))?;
     let (mut child_in, child_out) = child
@@ -188,51 +231,47 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         .take()
         .zip(child.stdout.take())
         .ok_or("server pipes are missing")?;
+    let log_done = child.stderr.take().map(scrub_log);
 
-    let (send, lines) = mpsc::channel();
-    pump(
-        std::io::stdin(),
-        send.clone(),
-        Line::Client,
-        Line::ClientEnd,
-    );
-    pump(child_out, send, Line::Server, Line::ServerEnd);
+    let queues = Arc::new(Queues::default());
+    pump(std::io::stdin(), queues.clone(), Peer::Client);
+    pump(child_out, queues.clone(), Peer::Server);
     // A separate writer, so a busy server cannot stall reading its own output.
-    let (to_server, outgoing) = mpsc::channel::<String>();
+    let writing = queues.clone();
     thread::spawn(move || {
-        for line in outgoing {
+        while let Some(line) = writing.outgoing() {
             if writeln!(child_in, "{line}").is_err() {
+                writing.server_unwritable();
                 break;
             }
         }
+        // Dropping `child_in` closes the server's stdin.
     });
 
     let mut gate = Gate::new(policy, writer, Terminal::default());
-    let mut to_server = Some(to_server);
+    if pass_media {
+        gate = gate.pass_media();
+    }
     let mut deadline: Option<Instant> = None;
     let mut failure = None;
     let mut stdout = std::io::stdout().lock();
 
     loop {
         if deadline.is_some() && gate.waiting() == 0 {
-            to_server = None; // closes the server's stdin
+            queues.close_outgoing();
         }
-        let next = match deadline {
-            None => lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(at) => lines.recv_timeout(at.saturating_duration_since(Instant::now())),
-        };
-        let sends = match next {
-            Ok(Line::Client(line)) => gate.from_client(&line),
-            Ok(Line::Server(line)) => gate.from_server(&line),
-            Ok(Line::ClientEnd) => {
+        let sends = match queues.next(deadline) {
+            Event::Client(line) => gate.from_client(&line),
+            Event::Server(line) => gate.from_server(&line),
+            Event::ClientEnd => {
                 deadline = Some(Instant::now() + GRACE);
                 continue;
             }
-            Ok(Line::Broken(why)) => {
+            Event::Broken(why) => {
                 failure = Some(why.to_string());
                 break;
             }
-            Ok(Line::ServerEnd) => {
+            Event::ServerEnd => {
                 if deadline.is_none() || gate.waiting() > 0 {
                     failure = Some(match gate.unanswered().join(", ") {
                         calls if calls.is_empty() => "the server ended early".to_string(),
@@ -241,7 +280,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
                 }
                 break;
             }
-            Err(_) => {
+            Event::Deadline => {
                 // The grace period ran out. A server that merely ignores the
                 // closed stdin is fine; an unanswered request is not.
                 if gate.waiting() > 0 {
@@ -256,8 +295,8 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         for out in sends {
             match out {
                 Send::Server(line) => {
-                    if let Some(s) = &to_server {
-                        let _ = s.send(line);
+                    if !queues.send_to_server(line) {
+                        eprintln!("chaperone: the server is not reading; dropped a reply");
                     }
                 }
                 Send::Client(line) => {
@@ -271,7 +310,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     }
 
     // The server is our own child; do not leave it running.
-    drop(to_server);
+    queues.close_outgoing();
     let until = Instant::now() + Duration::from_secs(1);
     while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
@@ -280,5 +319,9 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         let _ = child.kill();
     }
     let _ = child.wait();
+    // Bounded: something the server started may still hold its stderr.
+    if let Some(done) = log_done {
+        let _ = done.recv_timeout(Duration::from_millis(500));
+    }
     failure.map_or(Ok(()), Err)
 }

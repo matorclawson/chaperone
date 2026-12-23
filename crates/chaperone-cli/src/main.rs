@@ -1,3 +1,4 @@
+mod queue;
 mod wrap;
 
 use std::io::{Read, Write};
@@ -7,7 +8,8 @@ use std::process::ExitCode;
 use chaperone_core::{policy, receipt, scrub};
 
 const USAGE: &str = "usage:
-  chaperone wrap-mcp [--policy FILE] [--receipts FILE] -- <mcp server command>
+  chaperone wrap-mcp [--policy FILE] [--receipts FILE] [--pass-media]
+                     [--pass-server-stderr] -- <mcp server command>
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input

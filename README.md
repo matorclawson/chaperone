@@ -37,8 +37,10 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
   calls that need approval are denied. Other messages wait while it is asking.
 - Sampling, roots and elicitation are not supported: server requests other than
   `ping` are refused.
-- Base64 image and audio data is not scanned.
-- Only stdio MCP is handled, not HTTP. The server's stderr is not scrubbed.
+- Image and audio blocks cannot be scanned, so they are withheld unless you
+  pass `--pass-media`. The server's stderr is redacted line by line unless you
+  pass `--pass-server-stderr`. A list's `nextCursor` is returned unchanged.
+- Only stdio MCP is handled, not HTTP.
 - Redacting by field name can change the type of a value (a numeric `tokens`
   field becomes a string).
 - The loop breaker forgets its counts when the proxy restarts. It caps repeats;

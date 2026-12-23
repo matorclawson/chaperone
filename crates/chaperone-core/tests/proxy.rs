@@ -296,6 +296,47 @@ fn only_real_cursors_and_media_skip_redaction() {
 }
 
 #[test]
+fn media_is_withheld_unless_passed() {
+    let image = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/png","data":"c2VjcmV0"}]}}"#;
+    for pass in [false, true] {
+        let path = log(if pass { "media-on" } else { "media-off" });
+        let mut answer = Answer {
+            yes: true,
+            asked: 0,
+        };
+        let mut g = gate(&path, &mut answer);
+        if pass {
+            g = g.pass_media();
+        }
+        g.from_client(&call(1, "read", "{}"));
+        let out = to_client(&g.from_server(image));
+        assert_eq!(out.contains("c2VjcmV0"), pass, "{out}");
+    }
+}
+
+#[test]
+fn a_malformed_reply_does_not_settle_the_call() {
+    let path = log("malformed");
+    let mut answer = Answer {
+        yes: true,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    g.from_client(&call(1, "read", "{}"));
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#,
+    ] {
+        assert!(matches!(g.from_server(bad)[..], [Send::Log(_)]));
+    }
+    assert_eq!(g.waiting(), 1);
+    to_client(&g.from_server(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#));
+    assert_eq!(g.waiting(), 0);
+    drop(g);
+    assert_eq!(receipt::verify(&path).unwrap().count, 2);
+}
+
+#[test]
 fn hidden_characters_cannot_reshape_the_card() {
     let card = Approval::new("send", "{\"a\":\"\u{1b}[2J\u{202e}\"}", "0", 1).unwrap();
     assert!(!card.preview.contains(['\u{1b}', '\u{202e}']));

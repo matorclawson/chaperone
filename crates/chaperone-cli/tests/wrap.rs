@@ -111,3 +111,29 @@ fn an_unanswered_call_is_a_failure() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[test]
+fn server_stderr_is_scrubbed_unless_passed() {
+    let server = "echo 'password=hunter2' >&2; cat >/dev/null";
+    for (pass, name) in [(false, "scrubbed"), (true, "raw")] {
+        let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("chaperone.yaml");
+        std::fs::write(&policy, "version: 1\n").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        command.args(["wrap-mcp", "--policy"]).arg(&policy);
+        command.arg("--receipts").arg(dir.join("receipts.jsonl"));
+        if pass {
+            command.arg("--pass-server-stderr");
+        }
+        let out = command
+            .args(["--", "/bin/sh", "-c", server])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("hunter2"), pass, "{stderr}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
