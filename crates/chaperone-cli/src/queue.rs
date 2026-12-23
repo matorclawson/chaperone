@@ -255,14 +255,22 @@ mod tests {
     #[test]
     fn a_server_that_does_not_read_holds_back_only_the_client() {
         let q = Queues::default();
-        while q.send_to_server("x".into()) {}
+        for _ in 0..2 * MAX_LINES {
+            assert!(q.send_to_server("x".into()));
+        }
+        assert!(!q.send_to_server("x".into()));
         q.received(Peer::Client, "c".into());
         q.received(Peer::Server, "s".into());
-        assert_eq!(q.next(None), Event::Server("s".into()));
-        let soon = Instant::now() + Duration::from_millis(20);
-        assert_eq!(q.next(Some(soon)), Event::Deadline);
-        q.outgoing();
-        assert_eq!(q.next(None), Event::Client("c".into()));
+        let deadline = || Some(Instant::now() + Duration::from_millis(100));
+        assert_eq!(q.next(deadline()), Event::Server("s".into()));
+
+        // Intake stays paused at the soft limit even though the writer has room.
+        for _ in 0..MAX_LINES {
+            assert_eq!(q.outgoing().as_deref(), Some("x"));
+        }
+        assert_eq!(q.next(deadline()), Event::Deadline);
+        assert_eq!(q.outgoing().as_deref(), Some("x"));
+        assert_eq!(q.next(deadline()), Event::Client("c".into()));
     }
 
     #[test]
