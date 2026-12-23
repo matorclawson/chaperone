@@ -9,7 +9,7 @@ use std::time::Instant;
 
 const MAX_LINES: usize = 64;
 /// A queue may pass this by the one line that filled it.
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Peer {
@@ -130,26 +130,20 @@ impl Queues {
                 state.unwritable_told = true;
                 return Event::ServerUnwritable;
             }
-            let client_ready = !state.server_unwritable
+            // The client's end takes turns like its lines, so that a flooding
+            // server cannot put it off.
+            let end_due = !state.server_unwritable
                 && state.outgoing.has_room()
-                && (!state.client.lines.is_empty() || state.client_ended && !state.client_end_told);
-            // Take turns, so that neither peer can starve the other.
-            if client_ready && (state.client_turn || state.server.lines.is_empty()) {
+                && state.client.lines.is_empty()
+                && state.client_ended
+                && !state.client_end_told;
+            if end_due && (state.client_turn || state.server.lines.is_empty()) {
                 state.client_turn = false;
-                let event = match state.client.pop() {
-                    Some(line) => Event::Client(line),
-                    None => {
-                        state.client_end_told = true;
-                        Event::ClientEnd
-                    }
-                };
-                self.changed.notify_all();
-                return event;
+                state.client_end_told = true;
+                return Event::ClientEnd;
             }
-            if let Some(line) = state.server.pop() {
-                state.client_turn = true;
-                self.changed.notify_all();
-                return Event::Server(line);
+            if let Some(event) = self.take_line(&mut state) {
+                return event;
             }
             if state.server_ended {
                 return Event::ServerEnd;
@@ -167,11 +161,40 @@ impl Queues {
         }
     }
 
+    fn take_line(&self, state: &mut State) -> Option<Event> {
+        let client_ready =
+            !state.server_unwritable && state.outgoing.has_room() && !state.client.lines.is_empty();
+        // Take turns, so that neither peer can starve the other.
+        let event = if client_ready && (state.client_turn || state.server.lines.is_empty()) {
+            state.client_turn = false;
+            Event::Client(state.client.pop()?)
+        } else {
+            let line = state.server.pop()?;
+            state.client_turn = true;
+            Event::Server(line)
+        };
+        self.changed.notify_all();
+        Some(event)
+    }
+
+    /// A line that is already waiting, without blocking: the rest of a batch.
+    pub fn try_next(&self) -> Option<Event> {
+        let mut state = self.lock();
+        if state.broken.is_some() || state.server_unwritable {
+            return None;
+        }
+        self.take_line(&mut state)
+    }
+
     /// Never blocks. False when the line was dropped: the queue is full or the
     /// server cannot be written to.
     pub fn send_to_server(&self, line: String) -> bool {
         let mut state = self.lock();
-        let room = !state.server_unwritable && state.outgoing.has_room();
+        // A batch admitted while there was room may run past it; the hard limit
+        // is twice that.
+        let room = !state.server_unwritable
+            && state.outgoing.lines.len() < 2 * MAX_LINES
+            && state.outgoing.bytes < 2 * MAX_BYTES;
         if room {
             state.outgoing.push(line);
             self.changed.notify_all();
@@ -236,6 +259,12 @@ mod tests {
         q.received(Peer::Client, "c".into());
         q.received(Peer::Server, "s".into());
         assert_eq!(q.next(None), Event::Server("s".into()));
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert_eq!(q.next(Some(soon)), Event::Deadline);
+        // Client lines wait until the writer has drained below the soft limit.
+        for _ in 0..MAX_LINES {
+            q.outgoing();
+        }
         let soon = Instant::now() + Duration::from_millis(20);
         assert_eq!(q.next(Some(soon)), Event::Deadline);
         q.outgoing();

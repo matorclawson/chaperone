@@ -15,9 +15,12 @@ use chaperone_core::proxy::{Approver, Gate, Send};
 use chaperone_core::receipt::{self, ReceiptWriter};
 use chaperone_core::scrub;
 
-use crate::queue::{Event, Peer, Queues};
+use crate::queue::{Event, Peer, Queues, MAX_BYTES};
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
+/// Most messages sharing one receipt sync. Only what is already waiting joins,
+/// so a lone call is never held back.
+const MAX_BATCH: usize = 32;
 /// How long the server gets to answer and exit after the client leaves.
 const GRACE: Duration = Duration::from_secs(5);
 
@@ -87,6 +90,33 @@ fn scrub_log(from: impl Read + std::marker::Send + 'static) -> Receiver<()> {
         let _ = done.send(());
     });
     finished
+}
+
+/// Syncs the receipts, then sends what was waiting on them. Nothing leaves if
+/// the sync fails.
+fn release<A: Approver>(
+    gate: &mut Gate<A>,
+    held: &mut Vec<Send>,
+    queues: &Queues,
+    stdout: &mut impl Write,
+) -> Result<(), String> {
+    gate.commit()?;
+    for out in held.drain(..) {
+        match out {
+            Send::Server(line) => {
+                if !queues.send_to_server(line) {
+                    eprintln!("chaperone: cannot send to the server; dropped a message");
+                }
+            }
+            Send::Client(line) => {
+                writeln!(stdout, "{line}")
+                    .and_then(|()| stdout.flush())
+                    .map_err(|e| format!("cannot write to the client: {e}"))?;
+            }
+            Send::Log(line) => eprintln!("chaperone: {line}"),
+        }
+    }
+    Ok(())
 }
 
 /// Asks on the controlling terminal; stdin and stdout belong to the protocol.
@@ -253,7 +283,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         let _ = written.send(ok);
     });
 
-    let mut gate = Gate::new(policy, writer, Terminal::default());
+    let mut gate = Gate::new(policy, writer, Terminal::default()).group_commit();
     if pass_media {
         gate = gate.pass_media();
     }
@@ -269,58 +299,80 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             queues.close_outgoing();
         }
-        let sends = match queues.next(deadline) {
-            Event::Client(line) => gate.from_client(&line),
-            Event::Server(line) => gate.from_server(&line),
-            Event::ClientEnd => {
-                deadline = Some(Instant::now() + GRACE);
-                continue;
-            }
-            Event::ServerUnwritable => {
-                // Give answers to what was already written a chance to arrive.
-                unwritable = true;
-                deadline.get_or_insert_with(|| Instant::now() + GRACE);
-                continue;
-            }
-            Event::Broken(why) => {
-                failure = Some(why.to_string());
-                break;
-            }
-            Event::ServerEnd => {
-                if deadline.is_none() || gate.waiting() > 0 {
-                    failure = Some(match gate.unanswered().join(", ") {
-                        calls if calls.is_empty() => "the server ended early".to_string(),
-                        calls => format!("the server ended early, leaving: {calls}"),
-                    });
+        let mut next = match queues.next(deadline) {
+            line @ (Event::Client(_) | Event::Server(_)) => Some(line),
+            other => {
+                match other {
+                    Event::ClientEnd => {
+                        deadline = Some(Instant::now() + GRACE);
+                        continue;
+                    }
+                    Event::ServerUnwritable => {
+                        // Give answers to what was already written a chance to arrive.
+                        unwritable = true;
+                        deadline.get_or_insert_with(|| Instant::now() + GRACE);
+                        continue;
+                    }
+                    Event::Broken(why) => {
+                        failure = Some(why.to_string());
+                        break;
+                    }
+                    Event::ServerEnd => {
+                        if deadline.is_none() || gate.waiting() > 0 {
+                            failure = Some(match gate.unanswered().join(", ") {
+                                calls if calls.is_empty() => "the server ended early".to_string(),
+                                calls => format!("the server ended early, leaving: {calls}"),
+                            });
+                        }
+                        break;
+                    }
+                    Event::Deadline => {
+                        // The grace period ran out. A server that merely ignores the
+                        // closed stdin is fine; an unanswered request is not.
+                        if gate.waiting() > 0 {
+                            failure = Some(format!(
+                                "the server did not answer in time: {}",
+                                gate.unanswered().join(", ")
+                            ));
+                        }
+                        break;
+                    }
+                    Event::Client(_) | Event::Server(_) => {}
                 }
-                break;
-            }
-            Event::Deadline => {
-                // The grace period ran out. A server that merely ignores the
-                // closed stdin is fine; an unanswered request is not.
-                if gate.waiting() > 0 {
-                    failure = Some(format!(
-                        "the server did not answer in time: {}",
-                        gate.unanswered().join(", ")
-                    ));
-                }
-                break;
+                None
             }
         };
-        for out in sends {
-            match out {
-                Send::Server(line) => {
-                    if !queues.send_to_server(line) {
-                        eprintln!("chaperone: cannot send to the server; dropped a message");
-                    }
-                }
-                Send::Client(line) => {
-                    writeln!(stdout, "{line}")
-                        .and_then(|()| stdout.flush())
-                        .map_err(|e| format!("cannot write to the client: {e}"))?;
-                }
-                Send::Log(line) => eprintln!("chaperone: {line}"),
+        let mut held = Vec::new();
+        let mut batched = 0;
+        let mut bytes = 0;
+        let mut sent = Ok(());
+        while let Some(event) = next.take() {
+            if let Event::Client(line) | Event::Server(line) = &event {
+                bytes += line.len();
             }
+            match event {
+                Event::Client(line) => {
+                    if gate.will_ask(&line) {
+                        sent = release(&mut gate, &mut held, &queues, &mut stdout);
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    held.extend(gate.from_client(&line));
+                }
+                Event::Server(line) => held.extend(gate.from_server(&line)),
+                _ => {}
+            }
+            batched += 1;
+            // The size limit keeps what is held within what the server's
+            // queue accepts on release.
+            if batched < MAX_BATCH && bytes < MAX_BYTES {
+                next = queues.try_next();
+            }
+        }
+        if let Err(why) = sent.and_then(|()| release(&mut gate, &mut held, &queues, &mut stdout)) {
+            failure = Some(why);
+            break;
         }
     }
 
