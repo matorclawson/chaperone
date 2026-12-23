@@ -140,6 +140,13 @@ fn a_listed_host_keeps_only_its_random_looking_query() {
     cut(format!("https://cdn.example.com/{random}"));
     cut(format!("https://cdn.example.com/a?w=8#{random}"));
     cut(format!("https://cdn.example.com/a?w=8 {random}"));
+    for close in [")", "]", "}", "'", "`", "|", ",", ";"] {
+        cut(format!("(https://cdn.example.com/a?w=8{close}{random}"));
+        cut(format!("(https://cdn.example.com/a{close}?{random}"));
+    }
+    // A wider random-looking run around a JWT is still redacted whole.
+    let wide = format!("{random}=eyJhbGci.eyJzdWIi.c2ln");
+    assert_eq!(redact(&wide), "[REDACTED:high-entropy]");
     // Every other detector still applies inside the query.
     for secret in [
         "token=abc123",

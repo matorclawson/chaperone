@@ -410,6 +410,11 @@ fn signed_urls_pass_only_for_the_tool_that_lists_the_host() {
         )));
         assert_eq!(out.contains(url), passes, "{out}");
     }
+    gate.from_client(&call(3, "make", "{}"));
+    let out = to_client(&gate.from_server(&format!(
+        r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-1,"message":"{url}"}}}}"#
+    )));
+    assert!(out.contains("REDACTED") && !out.contains(url), "{out}");
     for bad in [
         "*.example.com",
         "https://cdn.example.com",

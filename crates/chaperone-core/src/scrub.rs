@@ -135,16 +135,20 @@ fn tokens(s: &str, out: &mut Vec<Span>) {
                 })
                 .map(|(i, _)| i)
         });
-        // So does a JWT, as in `?k=eyJ...`.
-        let jwt = t
+        // A JWT after a separator, as in `?k=eyJ...`. Added to what follows,
+        // which may cover more of the token, never in place of it.
+        if let Some((i, _)) = t
             .match_indices("eyJ")
-            .find(|&(i, _)| i == 0 || !t.as_bytes()[i - 1].is_ascii_alphanumeric())
-            .map(|(i, _)| i)
-            .filter(|&i| t[i..].matches('.').count() >= 2);
+            .find(|&(i, _)| i > 0 && !t.as_bytes()[i - 1].is_ascii_alphanumeric())
+        {
+            if t[i..].matches('.').count() >= 2 {
+                out.push((start + i, end, "jwt"));
+            }
+        }
         if let Some(i) = prefixed {
             out.push((start + i, end, "token"));
-        } else if let Some(i) = jwt {
-            out.push((start + i, end, "jwt"));
+        } else if t.starts_with("eyJ") && t.matches('.').count() >= 2 {
+            out.push((start, end, "jwt"));
         } else if t.len() >= 32
             && t.bytes().any(|c| c.is_ascii_lowercase())
             && t.bytes().any(|c| c.is_ascii_uppercase())
@@ -305,7 +309,9 @@ fn cards(s: &str, out: &mut Vec<Span>) {
 /// user, no port.
 fn queries(s: &str, hosts: &[String]) -> Vec<(usize, usize)> {
     let b = s.as_bytes();
-    let ends = |c: u8| b" \t\r\n\"'<>\\#".contains(&c);
+    // Only what a signed link is made of. Anything else, such as the bracket
+    // that closes a Markdown link, ends the URL.
+    let url = |c: u8| c.is_ascii_alphanumeric() || b"-._~%&=+/:?".contains(&c);
     let mut out = Vec::new();
     for (at, scheme) in s.match_indices("https://") {
         if at > 0 && !b" \t\r\n\"'(<[{".contains(&b[at - 1]) {
@@ -318,9 +324,9 @@ fn queries(s: &str, hosts: &[String]) -> Vec<(usize, usize)> {
         {
             continue;
         }
-        let mark = run_end(b, host_end, |c| c != b'?' && !ends(c));
+        let mark = run_end(b, host_end, |c| c != b'?' && url(c));
         if b.get(mark) == Some(&b'?') {
-            out.push((mark + 1, run_end(b, mark + 1, |c| !ends(c))));
+            out.push((mark + 1, run_end(b, mark + 1, url)));
         }
     }
     out

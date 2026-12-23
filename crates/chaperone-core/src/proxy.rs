@@ -626,10 +626,10 @@ impl<A: Approver> Gate<A> {
             (Some(result), _) => ("result", result),
             (None, error) => ("error", error.unwrap_or(Json::Null)),
         };
-        // Only a listed tool's own result can be excepted.
+        // Only a tool's own result can be excepted, not a protocol error.
         let hosts = match &pending.call {
-            Some(call) => self.policy.for_tool(&call.tool).signed_url_hosts,
-            None => Vec::new(),
+            Some(call) if field == "result" => self.policy.for_tool(&call.tool).signed_url_hosts,
+            _ => Vec::new(),
         };
         match pending.method.as_str() {
             "tools/call" | "resources/read" => clean(&mut body, true, self.pass_media, &hosts),
