@@ -45,6 +45,25 @@ On a write or flush failure, fail the batch and poison the writer. On restart, v
 
 The architect ruled that the **<1 ms durable p50** target applies under concurrent load and that serial calls retain their durability guarantees. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Use the M1 echo-tool fixture and start with 1, 8 and 32 calls in flight. Report p50/p95/p99 and throughput, and record concurrency, batch size, sync timings, OS and filesystem. Measure through the client-visible response, including queueing and both durability acknowledgments.
 
+### Repeatable baseline
+
+Run the harness against a release binary from the candidate commit. Choose a working directory on the filesystem you want to measure and label it in the report.
+
+```sh
+python3 benchmarks/wrap_mcp.py --binary /path/to/chaperone --revision CANDIDATE_SHA \
+  --work-dir /path/on/test/filesystem --filesystem APFS
+```
+
+The default run sends 200 calls each at windows of 1, 8 and 32, both directly to the local echo tool and through the proxy. Each case excludes process startup and initialization from latency, checks every response, and verifies that the proxy log contains two receipts per call. It reports the absolute client-visible latency and throughput for both paths. Run it several times on the same host and filesystem to compare candidate commits. The harness provides the external baseline. The group-commit implementation still needs to report its batch sizes and sync timings.
+
+One macOS arm64/APFS run against release build `a7a4cd1` produced the following proxied baseline. Each case verified 400 receipts. The Linux arm64 container smoke run also verified every receipt, with 32 calls per case.
+
+| In flight | p50 (ms) | p95 (ms) | p99 (ms) | Calls/s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 7.92 | 10.36 | 15.86 | 121.4 |
+| 8 | 60.77 | 93.22 | 96.89 | 117.9 |
+| 32 | 246.98 | 271.89 | 273.91 | 125.1 |
+
 ## Delivery order
 
 1. Define the concurrent benchmark workload and select the challenge library. Land the M1 durability and queue fixes.
