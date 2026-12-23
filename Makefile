@@ -1,6 +1,6 @@
-.PHONY: verify fmt-check lint test contracts no-deps bindings
+.PHONY: verify fmt-check lint test contracts no-deps bindings bindings-elsewhere
 
-verify: fmt-check lint test contracts no-deps bindings
+verify: fmt-check lint test contracts no-deps bindings bindings-elsewhere
 
 fmt-check:
 	cargo fmt --all --check
@@ -19,8 +19,14 @@ contracts:
 no-deps:
 	test "$$(grep -c '^name = ' Cargo.lock)" -eq 3
 
-# The wrappers, against the binary built from this tree.
+# The wrappers, against the binary this cargo invocation reports it built,
+# wherever the target directory is.
 bindings:
-	cargo build --locked --offline -p chaperone-cli
-	CHAPERONE_BIN="$(CURDIR)/target/debug/chaperone" PYTHONPATH=bindings/python python3 -B -m unittest discover -s bindings/python/tests
-	CHAPERONE_BIN="$(CURDIR)/target/debug/chaperone" node --test bindings/js/test/index.test.js
+	bin="$$(cargo build --locked --offline -p chaperone-cli --message-format=json-render-diagnostics | python3 -I -c 'import json, sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")), "")')" \
+	&& test -x "$$bin" \
+	&& CHAPERONE_BIN="$$bin" PYTHONPATH=bindings/python python3 -B -m unittest discover -s bindings/python/tests \
+	&& CHAPERONE_BIN="$$bin" node --test bindings/js/test/index.test.js
+
+# The same again with the target directory somewhere else.
+bindings-elsewhere:
+	CARGO_TARGET_DIR="$(CURDIR)/target/elsewhere" $(MAKE) bindings
