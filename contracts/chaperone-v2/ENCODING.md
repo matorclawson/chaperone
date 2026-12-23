@@ -30,3 +30,10 @@ An intent without a result is unresolved on restart, even if the runtime might h
 ## Fixture
 
 `fixtures/interleaved.jsonl` represents four attempts. The first and second share an idempotency key and have different attempt IDs. The second completes while the first is pending, then the first is recorded as uncertain. The third is denied after a confirmation prompt. The fourth has a durable intent and no result. Replaying the fixture must retain the fourth as unresolved and report the first as uncertain.
+
+Run the independent fixture check from the repository root. It validates both schemas, checks the receipt encoding and chain, replays attempt transitions, and verifies the card links. These Python packages are for fixture verification.
+
+```sh
+uv run --no-project --with jsonschema==4.25.1 --with rfc3339-validator==0.1.4 \
+  python -I contracts/chaperone-v2/verify_fixtures.py
+```
