@@ -92,10 +92,72 @@ fn second_writer_is_refused() {
 fn bad_tool_names_write_nothing() {
     let log = Temp::new("name");
     let mut w = ReceiptWriter::open(&log.0).unwrap();
-    for tool in [String::new(), "x".repeat(257)] {
+    for tool in [String::new(), "x".repeat(257), "é".repeat(257)] {
         assert!(w.append(&event(&tool)).is_err());
     }
     assert_eq!(fs::metadata(&log.0).unwrap().len(), 0);
+}
+
+#[test]
+fn tool_length_is_counted_in_characters() {
+    let log = Temp::new("multibyte");
+    let mut w = ReceiptWriter::open(&log.0).unwrap();
+    for tool in ["é".repeat(129), "😀".repeat(256)] {
+        w.append(&event(&tool)).unwrap();
+    }
+    assert_eq!(receipt::verify(&log.0).unwrap().count, 2);
+}
+
+#[test]
+fn independent_fixture_verifies() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contracts/chaperone-v1/fixtures/receipts.jsonl"
+    );
+    assert_eq!(receipt::verify(path.as_ref()).unwrap().count, 3);
+}
+
+#[test]
+fn a_correct_hash_does_not_excuse_a_broken_schema() {
+    use chaperone_core::json::{decode_canonical, encode, Value};
+
+    let log = Temp::new("schema");
+    ReceiptWriter::open(&log.0)
+        .unwrap()
+        .append(&event("a"))
+        .unwrap();
+    let line = fs::read_to_string(&log.0).unwrap();
+    let mut good = decode_canonical(line.trim_end()).unwrap();
+    good.remove("receipt_sha256");
+
+    let mut bad = Vec::new();
+    for key in good.keys() {
+        let mut missing = good.clone();
+        missing.remove(key);
+        bad.push(missing);
+    }
+    let text = |s: &str| Value::Str(s.into());
+    for (key, value) in [
+        ("extra", text("x")),
+        ("tool", text("")),
+        ("tool", Value::Int(1)),
+        ("input_sha256", text(&"A".repeat(64))),
+        ("output_sha256", text("short")),
+        ("policy_decision", text("maybe")),
+        ("idempotency_key", Value::Null),
+        ("duration_ms", text("3")),
+        ("timestamp", text("2026-12-23 16:00:00Z")),
+    ] {
+        let mut changed = good.clone();
+        changed.insert(key.into(), value);
+        bad.push(changed);
+    }
+    for mut obj in bad {
+        let hash = chaperone_core::sha256::hex(encode(&obj).as_bytes());
+        obj.insert("receipt_sha256".into(), text(&hash));
+        fs::write(&log.0, format!("{}\n", encode(&obj))).unwrap();
+        assert!(receipt::verify(&log.0).is_err(), "accepted {obj:?}");
+    }
 }
 
 #[test]

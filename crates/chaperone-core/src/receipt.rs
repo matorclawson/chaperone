@@ -18,6 +18,70 @@ use crate::sha256;
 pub const SCHEMA: &str = "chaperone.side-effect-receipt/v1";
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const MAX_LINE: u64 = 16 * 1024;
+/// In Unicode code points, the unit of JSON Schema `maxLength`.
+const MAX_TOOL_CHARS: usize = 256;
+
+fn valid_tool(tool: &str) -> bool {
+    !tool.is_empty() && tool.chars().count() <= MAX_TOOL_CHARS
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_timestamp(s: &str) -> bool {
+    s.len() == 20
+        && s.bytes()
+            .zip(b"0000-00-00T00:00:00Z")
+            .all(|(b, &shape)| match shape {
+                b'0' => b.is_ascii_digit(),
+                _ => b == shape,
+            })
+}
+
+/// The schema's members and types, apart from the chain fields. Together with
+/// the count, this also refuses any member the schema does not name.
+fn check_fields(obj: &Object) -> Result<(), &'static str> {
+    let string = |key| match obj.get(key) {
+        Some(Value::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let checks = [
+        (obj.len() == 10, "wrong set of fields"),
+        (string("tool").is_some_and(valid_tool), "invalid tool"),
+        (
+            string("input_sha256").is_some_and(is_sha256),
+            "invalid input_sha256",
+        ),
+        (
+            obj.get("output_sha256") == Some(&Value::Null)
+                || string("output_sha256").is_some_and(is_sha256),
+            "invalid output_sha256",
+        ),
+        (
+            string("policy_decision")
+                .and_then(Decision::parse)
+                .is_some(),
+            "invalid policy_decision",
+        ),
+        (
+            string("idempotency_key").is_some_and(is_sha256),
+            "invalid idempotency_key",
+        ),
+        (
+            matches!(obj.get("duration_ms"), Some(Value::Int(_))),
+            "invalid duration_ms",
+        ),
+        (
+            string("timestamp").is_some_and(is_timestamp),
+            "invalid timestamp",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, reason)) => Err(reason),
+        None => Ok(()),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Event<'a> {
@@ -55,7 +119,7 @@ impl fmt::Display for ReceiptError {
         match self {
             Self::Io(e) => write!(f, "receipt log: {e}"),
             Self::Corrupt { line, reason } => write!(f, "receipt log line {line}: {reason}"),
-            Self::InvalidTool => write!(f, "tool name must be 1..=256 bytes"),
+            Self::InvalidTool => write!(f, "tool name must be 1..=256 characters"),
             Self::Locked => write!(f, "receipt log is held by another writer"),
             Self::Poisoned => write!(f, "receipt writer failed earlier; reopen the log"),
         }
@@ -114,6 +178,7 @@ fn check_line(line: &str, head: &Head) -> Result<String, &'static str> {
     if obj.get("prev_sha256") != Some(&Value::Str(head.sha256.clone())) {
         return Err("chain break");
     }
+    check_fields(&obj)?;
     Ok(claimed)
 }
 
@@ -183,7 +248,7 @@ impl ReceiptWriter {
         if self.poisoned {
             return Err(ReceiptError::Poisoned);
         }
-        if event.tool.is_empty() || event.tool.len() > 256 {
+        if !valid_tool(event.tool) {
             return Err(ReceiptError::InvalidTool);
         }
         let now = SystemTime::now()

@@ -219,8 +219,11 @@ fn assignments(s: &str, out: &mut Vec<Span>) {
             covered = to;
         }
     }
-    for (p, _) in lower.match_indices("bearer ") {
-        let from = p + 7;
+    for (p, _) in lower.match_indices("bearer") {
+        let from = run_end(b, p + 6, space);
+        if from == p + 6 {
+            continue;
+        }
         let to = run_end(b, from, |c| is_token(c) || c == b'~');
         if to - from >= 8 {
             out.push((from, to, "token"));
