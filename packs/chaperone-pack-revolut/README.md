@@ -8,8 +8,11 @@ and must end with `fixtures/expected.json`:
 
 1. Each page matches `contracts/zeocore-v1/revolut.transaction-page`.
 2. Key transactions by `id`. The one with the later `updated_at` replaces the
-   other, whatever order the pages arrive in. Importing a page twice changes
+   other; if they are equal, the page with the later `observed_at` wins. The
+   order pages arrive in does not matter, and importing one twice changes
    nothing.
+   Compare times as instants: they may carry fractions or offsets, so string
+   order is wrong (`10:00:00.500Z` is after `10:00:00Z`).
 3. `next_to` continues a listing; the next page may repeat rows.
 4. Money is a decimal string. Never parse it as a float.
 5. `completed_leg_totals` sums `legs[].amount` of completed transactions per

@@ -21,6 +21,21 @@
         "name": "Synthetic merchant"
       },
       "completed_at": "2026-03-04T08:00:00Z"
+    },
+    {
+      "id": "tx-topup",
+      "type": "topup",
+      "state": "completed",
+      "created_at": "2026-03-01T10:00:00Z",
+      "updated_at": "2026-03-01T10:00:00.500Z",
+      "legs": [
+        {
+          "leg_id": "00000000-0000-4000-8002-000000000004",
+          "account_id": "00000000-0000-4000-8001-000000000001",
+          "amount": "0.20",
+          "currency": "GBP"
+        }
+      ]
     }
   ],
   "normalization_version": "revolut-business-read-1"

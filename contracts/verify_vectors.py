@@ -6,6 +6,7 @@ so nothing is skipped silently. `format` is checked for date-time, date, uuid.
 
 import datetime
 import decimal
+import itertools
 import json
 import pathlib
 import re
@@ -28,7 +29,7 @@ def valid(value, schema, top):
         elif key == "const":
             ok = value == rule and type(value) is type(rule)
         elif key == "enum":
-            ok = value in rule
+            ok = any(value == r and type(value) is type(r) for r in rule)
         elif key in ("anyOf", "oneOf"):
             hits = sum(valid(value, s, top) for s in rule)
             ok = hits >= 1 if key == "anyOf" else hits == 1
@@ -58,7 +59,7 @@ def valid(value, schema, top):
             ok = not isinstance(value, str) or (
                 len(value) >= rule if key == "minLength" else len(value) <= rule)
         elif key in ("minimum", "maximum"):
-            ok = not isinstance(value, (int, float)) or (
+            ok = isinstance(value, bool) or not isinstance(value, (int, float)) or (
                 value >= rule if key == "minimum" else value <= rule)
         elif key == "pattern":
             ok = not isinstance(value, str) or re.search(rule, value) is not None
@@ -72,13 +73,21 @@ def valid(value, schema, top):
 
 
 def well_formed(value, kind):
-    parse = {"date-time": lambda v: datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ"),
+    parse = {"date-time": instant,
              "date": datetime.date.fromisoformat, "uuid": uuid.UUID}[kind]
     try:
         parse(value)
         return True
     except ValueError:
         return False
+
+
+def instant(text):
+    """An RFC 3339 date-time, which must carry an offset."""
+    parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if "T" not in text or parsed.tzinfo is None:
+        raise ValueError(text)
+    return parsed
 
 
 def load(path):
@@ -91,13 +100,16 @@ def check(document, schema_path):
 
 
 def merge(pages):
-    """Key by id; the observation with the later updated_at wins."""
+    """Key by id. The later updated_at wins; a tie goes to the later observed_at.
+    Times are compared as instants, never as strings."""
     seen = {}
     for page in pages:
         for tx in page["transactions"]:
-            if tx["id"] not in seen or tx["updated_at"] > seen[tx["id"]]["updated_at"]:
-                seen[tx["id"]] = tx
-    return sorted(seen.values(), key=lambda t: t["created_at"], reverse=True)
+            rank = (instant(tx["updated_at"]), instant(page["observed_at"]))
+            if tx["id"] not in seen or rank > seen[tx["id"]][0]:
+                seen[tx["id"]] = (rank, tx)
+    return sorted((tx for _, tx in seen.values()),
+                  key=lambda t: (instant(t["created_at"]), t["id"]), reverse=True)
 
 
 def main():
@@ -110,7 +122,7 @@ def main():
         check(page, zeocore + "revolut.transaction-page.schema.json")
 
     expected = load(pack + "expected.json")
-    for order in (pages, pages[::-1], pages + pages):
+    for order in [*itertools.permutations(pages), pages + pages]:
         merged = merge(order)
         got = [{k: t[k] for k in ("id", "state", "updated_at")} for t in merged]
         assert got == expected["transactions"], "merge result differs"

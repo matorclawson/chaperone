@@ -13,7 +13,7 @@
     {
       "id": "tx-topup",
       "state": "completed",
-      "updated_at": "2026-03-01T10:00:00Z"
+      "updated_at": "2026-03-01T10:00:00.500Z"
     }
   ],
   "completed_leg_totals": {
