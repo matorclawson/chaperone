@@ -233,13 +233,16 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
 
     let (texts, failed) = blocks(&sends);
     if allowed {
-        // Two blocks are the two streams; one is the gate's own summary.
-        let mut texts = texts.iter();
-        if let Some(out) = texts.next() {
-            show(&mut std::io::stdout(), out)?;
-        }
-        if let Some(err) = texts.next() {
-            show(&mut std::io::stderr(), err)?;
+        match texts.as_slice() {
+            // A single failure block is a gate diagnostic.
+            [message] if failed => show(&mut std::io::stderr(), message)?,
+            [stdout, rest @ ..] => {
+                show(&mut std::io::stdout(), stdout)?;
+                if let Some(stderr) = rest.first() {
+                    show(&mut std::io::stderr(), stderr)?;
+                }
+            }
+            [] => {}
         }
         // The gate can fail a call that the command itself completed.
         let code = if failed && code == 0 { 1 } else { code };
