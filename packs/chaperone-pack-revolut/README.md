@@ -11,7 +11,11 @@ and must end with `fixtures/expected.json`:
    other. The order pages arrive in does not matter, and importing one twice
    changes nothing.
    Compare times as instants: they may carry fractions or offsets, so string
-   order is wrong (`10:00:00.500Z` is after `10:00:00Z`).
+   order is wrong (`10:00:00.500Z` is after `10:00:00Z`). Compare every digit
+   of the fraction; many date libraries stop at microseconds.
+   When one `updated_at` instant is written in more than one way, keep the
+   spelling that sorts first as a string. Every other field, other times
+   included, must be the same text to count as the same contents.
    Two records with the same `id` and `updated_at` but different contents (a
    missing field equals a null one) are a **reconciliation error**: report it,
    keep nothing from that import and do not advance the checkpoint.

@@ -83,11 +83,14 @@ def well_formed(value, kind):
 
 
 def instant(text):
-    """An RFC 3339 date-time, which must carry an offset."""
-    parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    if "T" not in text or parsed.tzinfo is None:
+    """An RFC 3339 date-time as a value to compare: the second and the fraction
+    apart, because datetime drops digits after the sixth."""
+    parts = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)", text)
+    if parts is None:
         raise ValueError(text)
-    return parsed
+    second, fraction, offset = parts.groups()
+    whole = datetime.datetime.fromisoformat(second + ("+00:00" if offset == "Z" else offset))
+    return whole, decimal.Decimal("0" + (fraction or ""))
 
 
 def load(path):
@@ -114,13 +117,17 @@ def content(tx):
 
 def merge(pages):
     """Key by id; the later updated_at wins. Times are compared as instants.
-    Every version is checked, so a conflict is found in any arrival order."""
+    Every version is checked, so a conflict is found in any arrival order. Of
+    several spellings of one updated_at, the first as a string is kept."""
     versions = {}
     for page in pages:
         for tx in page["transactions"]:
             key = (tx["id"], instant(tx["updated_at"]))
-            if content(versions.setdefault(key, tx)) != content(tx):
+            seen = versions.setdefault(key, tx)
+            if content(seen) != content(tx):
                 raise Conflict(tx["id"])
+            if tx["updated_at"] < seen["updated_at"]:
+                versions[key] = tx
     latest = {}
     for (tx_id, updated), tx in sorted(versions.items(), key=lambda item: item[0]):
         latest[tx_id] = tx
@@ -128,7 +135,26 @@ def merge(pages):
                   key=lambda t: (instant(t["created_at"]), t["id"]), reverse=True)
 
 
+def check_times():
+    """Times that differ past microseconds, and one time written two ways."""
+    def merged(first, second):
+        pages = [{"transactions": [{"id": "t", "created_at": "2026-01-01T00:00:00Z",
+                                    "updated_at": at, "state": state}]}
+                 for at, state in (first, second)]
+        results = [merge(order)[0] for order in (pages, pages[::-1])]
+        assert results[0] == results[1], "the result depends on arrival order"
+        return results[0]
+
+    later = merged(("2026-01-01T10:00:00.0000002Z", "completed"),
+                   ("2026-01-01T10:00:00.0000001Z", "pending"))
+    assert later["state"] == "completed", "the later time must win"
+    same = merged(("2026-01-01T11:00:00+01:00", "pending"),
+                  ("2026-01-01T10:00:00.000Z", "pending"))
+    assert same["updated_at"] == "2026-01-01T10:00:00.000Z", "wrong spelling kept"
+
+
 def main():
+    check_times()
     zeocore = "contracts/zeocore-v1/"
     pack = "packs/chaperone-pack-revolut/fixtures/"
     for account in load(pack + "accounts.json"):
