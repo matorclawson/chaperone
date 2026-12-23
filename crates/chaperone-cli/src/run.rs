@@ -110,10 +110,12 @@ fn text(content: &str) -> Json {
     Json::object([("type", Json::str("text")), ("text", Json::str(content))])
 }
 
-/// The text blocks of the gate's reply, and whether it reports an error.
-fn blocks(sends: &[Send]) -> (Vec<String>, bool) {
+/// The text blocks of the gate's reply, whether it reports a failure, and
+/// whether it is the gate's own message rather than the command's output.
+fn blocks(sends: &[Send]) -> (Vec<String>, bool, bool) {
     let mut texts = Vec::new();
     let mut failed = false;
+    let mut own = false;
     for send in sends {
         let Send::Client(line) = send else { continue };
         let Some(reply) = Json::parse(line) else {
@@ -126,6 +128,7 @@ fn blocks(sends: &[Send]) -> (Vec<String>, bool) {
         {
             texts.push(message.to_string());
             failed = true;
+            own = true;
         }
         let Some(result) = reply.get("result") else {
             continue;
@@ -140,7 +143,9 @@ fn blocks(sends: &[Send]) -> (Vec<String>, bool) {
             );
         }
     }
-    (texts, failed)
+    // The other message of its own that the gate sends after a call ran.
+    own |= matches!(texts.as_slice(), [only] if only.starts_with("the call ran, but "));
+    (texts, failed, own)
 }
 
 fn show(to: &mut impl Write, content: &str) -> Result<(), String> {
@@ -231,11 +236,11 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         (sends, REFUSED)
     };
 
-    let (texts, failed) = blocks(&sends);
+    let (texts, failed, own) = blocks(&sends);
     if allowed {
         match texts.as_slice() {
-            // A single failure block is a gate diagnostic.
-            [message] if failed => show(&mut std::io::stderr(), message)?,
+            // Truncated output is also one block, so ask whose it is.
+            [message] if own => show(&mut std::io::stderr(), message)?,
             [stdout, rest @ ..] => {
                 show(&mut std::io::stdout(), stdout)?;
                 if let Some(stderr) = rest.first() {

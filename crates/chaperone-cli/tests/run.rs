@@ -99,3 +99,21 @@ fn a_slow_command_is_stopped_and_recorded() {
     assert!(started.elapsed().as_secs() < 10);
     assert_eq!(dir.receipts(), 2);
 }
+
+#[test]
+fn truncated_output_of_a_failed_command_stays_on_stdout() {
+    let dir = Dir::new("truncated");
+    std::fs::write(
+        dir.0.join("chaperone.yaml"),
+        "version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: 500\n",
+    )
+    .unwrap();
+    let out = dir.run(
+        "ok",
+        &[],
+        "i=0; while [ $i -lt 200 ]; do echo line; i=$((i+1)); done; exit 3",
+    );
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("line"), "{stdout}");
+}
