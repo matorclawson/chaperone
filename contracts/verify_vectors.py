@@ -99,16 +99,32 @@ def check(document, schema_path):
     assert valid(document, schema, schema), f"does not match {schema_path}"
 
 
+class Conflict(Exception):
+    """Two observations disagree about one version of a transaction."""
+
+
+def content(tx):
+    """What a version says, ignoring how absent values and its time are written."""
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if v is not None}
+        return [strip(v) for v in value] if isinstance(value, list) else value
+    return strip({k: v for k, v in tx.items() if k != "updated_at"})
+
+
 def merge(pages):
-    """Key by id. The later updated_at wins; a tie goes to the later observed_at.
-    Times are compared as instants, never as strings."""
-    seen = {}
+    """Key by id; the later updated_at wins. Times are compared as instants.
+    Every version is checked, so a conflict is found in any arrival order."""
+    versions = {}
     for page in pages:
         for tx in page["transactions"]:
-            rank = (instant(tx["updated_at"]), instant(page["observed_at"]))
-            if tx["id"] not in seen or rank > seen[tx["id"]][0]:
-                seen[tx["id"]] = (rank, tx)
-    return sorted((tx for _, tx in seen.values()),
+            key = (tx["id"], instant(tx["updated_at"]))
+            if content(versions.setdefault(key, tx)) != content(tx):
+                raise Conflict(tx["id"])
+    latest = {}
+    for (tx_id, updated), tx in sorted(versions.items(), key=lambda item: item[0]):
+        latest[tx_id] = tx
+    return sorted(latest.values(),
                   key=lambda t: (instant(t["created_at"]), t["id"]), reverse=True)
 
 
@@ -132,6 +148,16 @@ def main():
             for leg in tx["legs"]:
                 totals[leg["currency"]] = totals.get(leg["currency"], 0) + decimal.Decimal(leg["amount"])
     assert {k: str(v) for k, v in totals.items()} == expected["completed_leg_totals"]
+
+    conflict = load(pack + "conflict-page.json")
+    check(conflict, zeocore + "revolut.transaction-page.schema.json")
+    for order in itertools.permutations([*pages, conflict]):
+        try:
+            merge(order)
+        except Conflict as found:
+            assert str(found) == "tx-card"
+        else:
+            raise AssertionError("conflicting versions were merged")
 
     cards = "contracts/chaperone-v1/fixtures/cards/"
     check(load(cards + "intervention-approval.json"), zeocore + "ui.intervention-card.schema.json")

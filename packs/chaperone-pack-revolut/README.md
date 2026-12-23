@@ -8,11 +8,14 @@ and must end with `fixtures/expected.json`:
 
 1. Each page matches `contracts/zeocore-v1/revolut.transaction-page`.
 2. Key transactions by `id`. The one with the later `updated_at` replaces the
-   other; if they are equal, the page with the later `observed_at` wins. The
-   order pages arrive in does not matter, and importing one twice changes
-   nothing.
+   other. The order pages arrive in does not matter, and importing one twice
+   changes nothing.
    Compare times as instants: they may carry fractions or offsets, so string
    order is wrong (`10:00:00.500Z` is after `10:00:00Z`).
+   Two records with the same `id` and `updated_at` but different contents (a
+   missing field equals a null one) are a **reconciliation error**: report it,
+   keep nothing from that import and do not advance the checkpoint.
+   `fixtures/conflict-page.json`, imported with the three pages, must do this.
 3. `next_to` continues a listing; the next page may repeat rows.
 4. Money is a decimal string. Never parse it as a float.
 5. `completed_leg_totals` sums `legs[].amount` of completed transactions per
