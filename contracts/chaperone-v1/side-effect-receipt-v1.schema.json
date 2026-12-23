@@ -2,7 +2,7 @@
   "$id": "https://github.com/rodriveracom/chaperone/contracts/chaperone-v1/side-effect-receipt-v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SideEffectReceipt",
-  "description": "One JSONL line. receipt_sha256 is the SHA-256 of the same object without that field, encoded with sorted keys and no spaces. prev_sha256 is the previous line's receipt_sha256, or 64 zeros on the first line.",
+  "description": "One JSONL line. The byte-level encoding, which the hashes depend on, is defined in ENCODING.md beside this file.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

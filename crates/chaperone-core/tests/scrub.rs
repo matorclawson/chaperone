@@ -39,6 +39,7 @@ fn assignments_headers_flags_and_urls() {
     hides(r#"{"token":"abc\"def"}"#, "def");
     hides("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz");
     hides("sent Bearer abcdefgh12345 ok", "abcdefgh12345");
+    hides("sent Bearer  \tabcdefgh12345 ok", "abcdefgh12345");
     hides("login --password hunter2", "hunter2");
     hides(r#"{"text":"{\"password\":\"hunter2\"}"}"#, "hunter2");
     hides(r#"{"token": ["hunter2", "x"]}"#, "hunter2");
