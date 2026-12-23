@@ -207,7 +207,7 @@ pub(crate) fn default_receipts() -> Result<PathBuf, String> {
 pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     let mut policy = None;
     let mut receipts = None;
-    let (mut pass_stderr, mut pass_media) = (false, false);
+    let (mut pass_stderr, mut pass_media, mut v2) = (false, false, false);
     let mut rest = args;
     let command = loop {
         match rest {
@@ -217,6 +217,10 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--receipts-v2", more @ ..] => {
+                v2 = true;
                 rest = more;
             }
             ["--pass-server-stderr", more @ ..] => {
@@ -242,7 +246,12 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         Some(path) => path,
         None => default_receipts()?,
     };
-    let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
+    let writer = if v2 {
+        ReceiptWriter::open_v2(&receipts)
+    } else {
+        ReceiptWriter::open(&receipts)
+    };
+    let writer = writer.map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
 
     let mut child = Command::new(command[0])
@@ -397,6 +406,11 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     queues.close_outgoing();
     if all_written.recv_timeout(GRACE) != Ok(true) && failure.is_none() {
         failure = Some("queued messages were not delivered to the server".to_string());
+    }
+
+    // No answer can reach a call still waiting now.
+    if let Err(why) = gate.abandon() {
+        failure.get_or_insert(why);
     }
 
     // The server is our own child; do not leave it running.

@@ -361,3 +361,45 @@ for line in sys.stdin.buffer:
     assert!(!stdout.contains("isError"), "a call was refused");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_v2_log_names_the_call_the_server_never_answered() {
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-v2", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("chaperone.yaml");
+    let receipts = dir.join("receipts.jsonl");
+    let _ = std::fs::remove_file(&receipts);
+    std::fs::write(
+        &policy,
+        "version: 1\ntools:\n  echo:\n    mode: allow-write\n",
+    )
+    .unwrap();
+    // Answers the first call and exits on the second.
+    let server = r#"read -r a; printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'; read -r b"#;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["wrap-mcp", "--receipts-v2", "--policy"])
+        .arg(&policy)
+        .arg("--receipts")
+        .arg(&receipts)
+        .args(["--", "/bin/sh", "-c", server])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for id in [1, 2] {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"echo","arguments":{{}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(2));
+    let report = chaperone_core::receipt::inspect(&receipts).unwrap();
+    assert_eq!((report.version, report.head.count), (2, 4));
+    assert_eq!((report.uncertain.len(), report.unresolved.len()), (1, 0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::breaker::Breaker;
 use crate::card::Approval;
 use crate::policy::{Decision, Mode, Policy};
-use crate::receipt::{Event, ReceiptWriter};
+use crate::receipt::{new_attempt_id, Event, Outcome, ReceiptWriter, Step};
 use crate::scrub;
 use crate::value::Json;
 
@@ -62,6 +62,8 @@ pub enum Send {
     Log(String),
 }
 
+const OVER_CEILING: &str = "response is over the output ceiling";
+
 struct Pending {
     method: String,
     call: Option<Call>,
@@ -72,6 +74,8 @@ struct Call {
     input: String,
     max_output_bytes: usize,
     started: Instant,
+    /// The v2 attempt id; empty in a v1 log.
+    attempt: String,
 }
 
 pub struct Gate<A> {
@@ -91,12 +95,15 @@ fn reply(id: &Json, body: (&str, Json)) -> Send {
     Send::Client(Json::object([("jsonrpc", Json::str("2.0")), ("id", id.clone()), body]).encode())
 }
 
-fn error(id: &Json, code: i32, message: &str) -> Send {
-    let error = Json::object([
+fn error_body(code: i32, message: &str) -> Json {
+    Json::object([
         ("code", Json::Number(code.to_string())),
         ("message", Json::str(format!("chaperone: {message}"))),
-    ]);
-    reply(id, ("error", error))
+    ])
+}
+
+fn error(id: &Json, code: i32, message: &str) -> Send {
+    reply(id, ("error", error_body(code, message)))
 }
 
 /// A tool result, so that the model reads why nothing happened.
@@ -256,31 +263,70 @@ impl<A: Approver> Gate<A> {
         self.pending.len()
     }
 
+    /// Appends what happened to a call, in the writer's schema version. A v1
+    /// receipt says only the policy decision and the output.
     fn record(
         &mut self,
+        attempt: &str,
         tool: &str,
         input: &str,
-        output: Option<&str>,
-        decision: Decision,
+        outcome: Outcome<'_>,
         took: Duration,
     ) -> Result<(), String> {
-        let append = if self.group_commit {
-            ReceiptWriter::append_deferred
-        } else {
-            ReceiptWriter::append
-        };
-        append(
-            &mut self.receipts,
-            &Event {
+        let duration_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        let appended = if self.receipts.version() == 2 {
+            self.receipts.append_step(&Step {
+                attempt,
                 tool,
                 input: input.as_bytes(),
-                output: output.map(str::as_bytes),
+                outcome,
+                duration_ms,
+            })
+        } else {
+            let (decision, output) = match outcome {
+                Outcome::AwaitingConfirmation => (Decision::RequireConfirmation, None),
+                Outcome::Denied => (Decision::Deny, None),
+                Outcome::DryRun => (Decision::DryRun, None),
+                Outcome::Authorized => (Decision::Allow, None),
+                Outcome::Completed(body) | Outcome::ToolError(body) => {
+                    (Decision::Allow, Some(body))
+                }
+                // v1 has no record of a call that got no result.
+                Outcome::NotDispatched | Outcome::Uncertain => return Ok(()),
+            };
+            self.receipts.append_deferred(&Event {
+                tool,
+                input: input.as_bytes(),
+                output,
                 decision,
-                duration_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
-            },
-        )
-        .map(drop)
-        .map_err(|e| e.to_string())
+                duration_ms,
+            })
+        };
+        appended.map_err(|e| e.to_string())?;
+        if self.group_commit {
+            Ok(())
+        } else {
+            self.commit()
+        }
+    }
+
+    /// Records every unanswered tool call as uncertain and forgets it. For
+    /// when the server is gone and no answer can follow. A v1 log has no such
+    /// record.
+    pub fn abandon(&mut self) -> Result<(), String> {
+        let mut calls: Vec<Call> = self.pending.drain().filter_map(|(_, p)| p.call).collect();
+        calls.sort_by_key(|c| c.started);
+        for call in calls {
+            let took = call.started.elapsed();
+            self.record(
+                &call.attempt,
+                &call.tool,
+                &call.input,
+                Outcome::Uncertain,
+                took,
+            )?;
+        }
+        self.commit()
     }
 
     /// The unanswered requests, for the operator: tool calls by name, others
@@ -395,8 +441,18 @@ impl<A: Approver> Gate<A> {
             refusal = format!("too many calls to `{shown}`; wait before trying again");
         }
 
+        let attempt = if self.receipts.version() == 2 {
+            match new_attempt_id() {
+                Ok(id) => id,
+                Err(e) => return vec![tool_result(id, &format!("no attempt id: {e}"), true)],
+            }
+        } else {
+            String::new()
+        };
+
         if decision == Decision::RequireConfirmation {
-            if let Err(e) = self.record(tool, &input, None, decision, Duration::ZERO) {
+            let waiting = Outcome::AwaitingConfirmation;
+            if let Err(e) = self.record(&attempt, tool, &input, waiting, Duration::ZERO) {
                 return vec![tool_result(id, &e, true)];
             }
             if let Err(e) = self.commit() {
@@ -418,7 +474,13 @@ impl<A: Approver> Gate<A> {
             };
         }
 
-        if let Err(e) = self.record(tool, &input, None, decision, Duration::ZERO) {
+        let outcome = match decision {
+            Decision::Allow => Outcome::Authorized,
+            Decision::DryRun => Outcome::DryRun,
+            // Anything not allowed to run is denied.
+            Decision::Deny | Decision::RequireConfirmation => Outcome::Denied,
+        };
+        if let Err(e) = self.record(&attempt, tool, &input, outcome, Duration::ZERO) {
             return vec![tool_result(id, &e, true)];
         }
         match decision {
@@ -432,6 +494,7 @@ impl<A: Approver> Gate<A> {
                             input,
                             max_output_bytes: rule.max_output_bytes,
                             started: Instant::now(),
+                            attempt,
                         }),
                     },
                 );
@@ -545,10 +608,11 @@ impl<A: Approver> Gate<A> {
 
         let size = body.encode().len();
         if let Some(call) = pending.call {
+            // What the server reported, whatever the ceiling then delivers.
+            let failed = field == "error" || body.get("isError") == Some(&Json::Bool(true));
             let mut field = field;
             let mut over_ceiling = false;
             if size > call.max_output_bytes {
-                let failed = field == "error" || body.get("isError") == Some(&Json::Bool(true));
                 match truncated(&body, failed, call.max_output_bytes) {
                     Some(result) => (field, body) = ("result", result),
                     None => over_ceiling = true,
@@ -556,17 +620,23 @@ impl<A: Approver> Gate<A> {
             }
             let output = body.encode();
             let took = call.started.elapsed();
-            if let Err(e) = self.record(
-                &call.tool,
-                &call.input,
-                Some(&output),
-                Decision::Allow,
-                took,
-            ) {
+            // A v2 hash is of the body the caller gets.
+            let refused = error_body(-32603, OVER_CEILING);
+            let delivered = if over_ceiling && self.receipts.version() == 2 {
+                refused.encode()
+            } else {
+                output
+            };
+            let outcome = if failed {
+                Outcome::ToolError(delivered.as_bytes())
+            } else {
+                Outcome::Completed(delivered.as_bytes())
+            };
+            if let Err(e) = self.record(&call.attempt, &call.tool, &call.input, outcome, took) {
                 return vec![tool_result(&id, &format!("the call ran, but {e}"), true)];
             }
             if over_ceiling {
-                return vec![error(&id, -32603, "response is over the output ceiling")];
+                return vec![reply(&id, ("error", refused))];
             }
             return vec![reply(&id, (field, body))];
         }
@@ -574,7 +644,7 @@ impl<A: Approver> Gate<A> {
         if matches!(pending.method.as_str(), "resources/read" | "prompts/get")
             && size > self.policy.max_output_bytes()
         {
-            return vec![error(&id, -32603, "response is over the output ceiling")];
+            return vec![error(&id, -32603, OVER_CEILING)];
         }
         vec![reply(&id, (field, body))]
     }

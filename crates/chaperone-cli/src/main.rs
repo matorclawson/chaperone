@@ -10,7 +10,8 @@ use chaperone_core::{policy, receipt, scrub};
 
 const USAGE: &str = "usage:
   chaperone wrap-mcp [--policy FILE] [--receipts FILE] [--pass-media]
-                     [--pass-server-stderr] -- <mcp server command>
+                     [--pass-server-stderr] [--receipts-v2]
+                     -- <mcp server command>
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
                 [--timeout SECONDS] -- <command>
   chaperone policy check <chaperone.yaml>

@@ -71,6 +71,10 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
   machine syncs were slower and these figures were often exceeded.
 - A receipt chain detects edits inside the log. Detecting a cut-off tail or a
   full rewrite needs the head hash kept somewhere else.
+- `wrap-mcp --receipts-v2` writes the proposed v2 receipts, which name each
+  attempt and record calls left unanswered as uncertain. It is off by default,
+  and a log holds one version. A message that could not be queued for the server
+  is recorded as uncertain too, not as never dispatched.
 - The receipt writer targets macOS and Linux.
 
 MIT licensed.
