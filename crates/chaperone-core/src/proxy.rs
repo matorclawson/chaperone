@@ -213,9 +213,9 @@ impl<A: Approver> Gate<A> {
     fn call(&mut self, id: &Json, message: &Json) -> Vec<Send> {
         let params = message.get("params");
         let name = params.and_then(|p| p.get("name")).and_then(Json::as_str);
-        let Some(tool) =
-            name.filter(|n| !n.is_empty() && n.len() <= 256 && !n.chars().any(char::is_control))
-        else {
+        let Some(tool) = name.filter(|n| {
+            !n.is_empty() && n.chars().count() <= 256 && !n.chars().any(char::is_control)
+        }) else {
             return vec![error(id, -32602, "tools/call needs a tool name")];
         };
         let input = match params.and_then(|p| p.get("arguments")) {
