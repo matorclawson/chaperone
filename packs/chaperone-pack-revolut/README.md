@@ -1,0 +1,19 @@
+# chaperone-pack-revolut
+
+A read-only Revolut Business connector pack. **Only the fixture contract exists
+so far; there is no connector code.** All data here is synthetic.
+
+A consumer (first: OpenDynamics) imports `fixtures/page-1.json` to `page-3.json`
+and must end with `fixtures/expected.json`:
+
+1. Each page matches `contracts/zeocore-v1/revolut.transaction-page`.
+2. Key transactions by `id`. The one with the later `updated_at` replaces the
+   other, whatever order the pages arrive in. Importing a page twice changes
+   nothing.
+3. `next_to` continues a listing; the next page may repeat rows.
+4. Money is a decimal string. Never parse it as a float.
+5. `completed_leg_totals` sums `legs[].amount` of completed transactions per
+   currency. It is an import check, not an account balance: `fee` is not applied.
+
+`make contracts` checks these files. Card vectors are in
+`contracts/chaperone-v1/fixtures/cards/`.
