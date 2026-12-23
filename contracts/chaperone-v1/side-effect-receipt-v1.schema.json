@@ -1,0 +1,25 @@
+{
+  "$id": "https://github.com/rodriveracom/chaperone/contracts/chaperone-v1/side-effect-receipt-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SideEffectReceipt",
+  "description": "One JSONL line. The byte-level encoding, which the hashes depend on, is defined in ENCODING.md beside this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "chaperone.side-effect-receipt/v1" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "prev_sha256": { "$ref": "#/$defs/sha256" },
+    "tool": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "input_sha256": { "$ref": "#/$defs/sha256" },
+    "output_sha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+    "policy_decision": { "enum": ["allow", "dry-run", "require-confirmation", "deny"] },
+    "idempotency_key": { "$ref": "#/$defs/sha256" },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "timestamp": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "receipt_sha256": { "$ref": "#/$defs/sha256" }
+  },
+  "required": ["schema", "seq", "prev_sha256", "tool", "input_sha256", "output_sha256", "policy_decision", "idempotency_key", "duration_ms", "timestamp", "receipt_sha256"],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

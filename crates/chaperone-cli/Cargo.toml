@@ -1,0 +1,18 @@
+[package]
+name = "chaperone-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The chaperone command line"
+
+[[bin]]
+name = "chaperone"
+path = "src/main.rs"
+
+[dependencies]
+chaperone-core = { path = "../chaperone-core", version = "0.0.1" }
+
+[lints]
+workspace = true

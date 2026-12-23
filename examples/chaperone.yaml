@@ -1,0 +1,10 @@
+# Unlisted tools are denied unless `default` says otherwise.
+version: 1
+default: deny          # deny | read-only | confirm
+limits:
+  max_output_bytes: 65536
+tools:
+  search_docs:
+    mode: read-only
+  send_email:
+    mode: confirm
