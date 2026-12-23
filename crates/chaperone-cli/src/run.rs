@@ -144,7 +144,8 @@ fn blocks(sends: &[Send]) -> (Vec<String>, bool, bool) {
         }
     }
     // The other message of its own that the gate sends after a call ran.
-    own |= matches!(texts.as_slice(), [only] if only.starts_with("the call ran, but "));
+    own |= failed
+        && matches!(texts.as_slice(), [only] if only.starts_with("chaperone: the call ran, but "));
     (texts, failed, own)
 }
 
@@ -258,4 +259,21 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     }
     // A dry run is answered without running and is not a failure.
     Ok(ExitCode::from(if failed { code } else { 0 }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{blocks, Send};
+
+    #[test]
+    fn receipt_write_failure_is_a_gate_diagnostic() {
+        let response = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":["#,
+            r#"{"type":"text","text":"chaperone: the call ran, but could not write the receipt"}"#,
+            r#"],"isError":true}}"#,
+        );
+        let (_, failed, own) = blocks(&[Send::Client(response.into())]);
+        assert!(failed);
+        assert!(own);
+    }
 }
