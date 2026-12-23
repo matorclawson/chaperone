@@ -78,7 +78,7 @@ pub fn idempotency_key(tool: &str, input: &[u8]) -> String {
     sha256::hex(&data)
 }
 
-fn timestamp(unix_seconds: u64) -> String {
+pub(crate) fn timestamp(unix_seconds: u64) -> String {
     let (days, secs) = (unix_seconds / 86_400, unix_seconds % 86_400);
     // Howard Hinnant's civil_from_days, for days since 1970-01-01.
     let z = days + 719_468;

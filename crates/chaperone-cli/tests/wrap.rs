@@ -1,0 +1,64 @@
+//! End to end, with a shell script standing in for an MCP server.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const SERVER: &str = r#"
+while IFS= read -r line; do
+  case $line in
+    *'"name":"echo"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"token=abc123"}]}}' ;;
+    *) echo "server saw: $line" >&2 ;;
+  esac
+done
+"#;
+
+#[test]
+fn proxies_a_server_process() {
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-wrap", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("chaperone.yaml");
+    let receipts = dir.join("receipts.jsonl");
+    let _ = std::fs::remove_file(&receipts);
+    std::fs::write(
+        &policy,
+        "version: 1\ntools:\n  echo:\n    mode: allow-write\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["wrap-mcp", "--policy"])
+        .arg(&policy)
+        .arg("--receipts")
+        .arg(&receipts)
+        .args(["--", "/bin/sh", "-c", SERVER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rm"}}"#,
+        "\n",
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.contains("token=[REDACTED:secret]"), "{stdout}");
+    assert!(stdout.contains("policy denies `rm`"), "{stdout}");
+    assert!(
+        !stderr.contains(r#""name":"rm""#),
+        "denied call reached the server"
+    );
+    assert_eq!(chaperone_core::receipt::verify(&receipts).unwrap().count, 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

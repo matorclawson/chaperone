@@ -50,6 +50,12 @@ const SENSITIVE: &[&str] = &[
     "cookie",
 ];
 
+/// Whether a field name says that its value is a secret.
+pub fn is_sensitive_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    SENSITIVE.iter().any(|w| key.contains(w))
+}
+
 fn is_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"+/=_-.".contains(&b)
 }
@@ -81,8 +87,9 @@ fn pem_blocks(s: &str, out: &mut Vec<Span>) {
     let mut from = 0;
     while let Some(p) = s[from..].find("-----BEGIN ") {
         let start = from + p;
-        let header = s[start..].lines().next().unwrap_or("");
-        if !header.contains("PRIVATE KEY") {
+        let header = &s.as_bytes()[start..s.len().min(start + 80)];
+        let header = header.split(|&c| c == b'\n').next().unwrap_or_default();
+        if !header.windows(11).any(|w| w == b"PRIVATE KEY") {
             from = start + 11;
             continue;
         }

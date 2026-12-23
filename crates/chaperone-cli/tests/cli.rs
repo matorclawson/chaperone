@@ -27,7 +27,8 @@ fn scrub_reads_stdin() {
 #[test]
 fn failures_exit_nonzero() {
     for args in [
-        &["wrap-mcp", "--", "x"][..],
+        &["wrap-mcp", "--policy", "/nonexistent", "--", "true"][..],
+        &["wrap-mcp"],
         &["policy", "check", "/nonexistent"],
         &["receipts", "verify", "/nonexistent"],
         &[],
