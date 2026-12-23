@@ -117,6 +117,18 @@ After PR #7 advanced to `7d9524a`, three runs matched the original PR workload w
 
 Each row gives medians across three runs. At 32 in flight, one of three runs met the throughput gate. At 64, two of three did. All candidate and M1 control runs exceeded the 10 ms serial p50 target. The source of the run-to-run variation remains undetermined.
 
+### Terminal approval check for `chaperone run`
+
+On macOS, PR #12 at `b916607` ran a harmless shell command under a `confirm` policy. A local pseudo-terminal displayed the tool and its argument list. The command's marker file was absent before the answer in both interactive runs. All three cases passed `chaperone receipts verify`. [PR #12](https://github.com/rodriveracom/chaperone/pull/12)
+
+| Operator response | Exit | Executions | Recorded policy decisions |
+| --- | ---: | ---: | --- |
+| `yes` | 0 | 1 | `require-confirmation`, `allow`, `allow` |
+| `no` | 126 | 0 | `require-confirmation`, `deny` |
+| No controlling terminal | 126 | 0 | `require-confirmation`, `deny` |
+
+Only the approved command's final receipt carried an output hash. The no-terminal case emitted a denial diagnostic on stderr.
+
 ## Delivery order
 
 1. Define the concurrent benchmark workload and select the challenge library. Land the M1 durability and queue fixes.
