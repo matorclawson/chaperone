@@ -3,7 +3,8 @@
 //!
 //! Verification also reads the proposed v2 (`contracts/chaperone-v2`). A writer
 //! appends one version to a log: v1 from [`ReceiptWriter::open`], v2 from
-//! [`ReceiptWriter::open_v2`]. The gate writes v1.
+//! [`ReceiptWriter::open_v2`]. The gate writes whichever its writer was opened
+//! for.
 //!
 //! Each line commits to the one before it, so an edit, removal or reorder in
 //! the middle is detected. Cutting lines off the end, or rewriting the whole
@@ -350,6 +351,11 @@ impl ReceiptWriter {
 
     pub fn head(&self) -> &Head {
         &self.head
+    }
+
+    /// The schema version this writer appends: 1 or 2.
+    pub fn version(&self) -> u8 {
+        self.version
     }
 
     /// Whether some appended receipt may not be on disk yet.
