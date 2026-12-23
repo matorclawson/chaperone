@@ -191,19 +191,27 @@ fn a_server_that_stops_accepting_input_ends_the_session() {
 #[test]
 fn queued_lines_are_delivered_or_the_exit_says_so() {
     // Both servers close stdout first and only later deal with their stdin,
-    // while a notification too big for the pipe is still being written.
+    // while a notification too big for the pipe is still being written. They
+    // first wait for the client to have sent it and closed: a server that ends
+    // before that has ended early.
     for (name, server, delivered) in [
         (
             "reads-late",
-            r#"sleep 1; exec 1>&-; sleep 2; cat > "$0""#,
+            r#"while [ ! -e "$1" ]; do sleep 0.1; done; sleep 1; exec 1>&-; sleep 2; cat > "$0""#,
             true,
         ),
-        ("never-reads", "sleep 1; exec 1>&-; sleep 1", false),
+        (
+            "never-reads",
+            r#"while [ ! -e "$1" ]; do sleep 0.1; done; sleep 1; exec 1>&-; sleep 1"#,
+            false,
+        ),
     ] {
         let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let policy = dir.join("chaperone.yaml");
         let seen = dir.join("seen");
+        let sent = dir.join("sent");
+        let _ = std::fs::remove_file(&sent);
         std::fs::write(&policy, "version: 1\n").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
             .args(["wrap-mcp", "--policy"])
@@ -212,6 +220,7 @@ fn queued_lines_are_delivered_or_the_exit_says_so() {
             .arg(dir.join("receipts.jsonl"))
             .args(["--", "/bin/sh", "-c", server])
             .arg(&seen)
+            .arg(&sent)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -222,6 +231,7 @@ fn queued_lines_are_delivered_or_the_exit_says_so() {
             r#"{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"m":"{big}"}}}}"#
         );
         writeln!(child.stdin.take().unwrap(), "{note}").unwrap();
+        std::fs::write(&sent, "").unwrap();
         let out = child.wait_with_output().unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
         if delivered {
