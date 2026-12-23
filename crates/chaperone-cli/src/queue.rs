@@ -23,6 +23,9 @@ pub enum Event {
     Server(String),
     ClientEnd,
     ServerEnd,
+    /// Writing to the server failed for good. Told once; no client line
+    /// follows it.
+    ServerUnwritable,
     Broken(&'static str),
     Deadline,
 }
@@ -61,6 +64,7 @@ struct State {
     broken: Option<&'static str>,
     closed: bool,
     server_unwritable: bool,
+    unwritable_told: bool,
     client_turn: bool,
 }
 
@@ -122,8 +126,12 @@ impl Queues {
             if deadline.is_some_and(|at| Instant::now() >= at) {
                 return Event::Deadline;
             }
-            let room = state.server_unwritable || state.outgoing.has_room();
-            let client_ready = room
+            if state.server_unwritable && !state.unwritable_told {
+                state.unwritable_told = true;
+                return Event::ServerUnwritable;
+            }
+            let client_ready = !state.server_unwritable
+                && state.outgoing.has_room()
                 && (!state.client.lines.is_empty() || state.client_ended && !state.client_end_told);
             // Take turns, so that neither peer can starve the other.
             if client_ready && (state.client_turn || state.server.lines.is_empty()) {
@@ -159,13 +167,11 @@ impl Queues {
         }
     }
 
-    /// Never blocks. False when the queue is full and the line was dropped.
+    /// Never blocks. False when the line was dropped: the queue is full or the
+    /// server cannot be written to.
     pub fn send_to_server(&self, line: String) -> bool {
         let mut state = self.lock();
-        if state.server_unwritable {
-            return true;
-        }
-        let room = state.outgoing.has_room();
+        let room = !state.server_unwritable && state.outgoing.has_room();
         if room {
             state.outgoing.push(line);
             self.changed.notify_all();
@@ -234,6 +240,19 @@ mod tests {
         assert_eq!(q.next(Some(soon)), Event::Deadline);
         q.outgoing();
         assert_eq!(q.next(None), Event::Client("c".into()));
+    }
+
+    #[test]
+    fn a_dead_writer_stops_client_lines_but_not_server_lines() {
+        let q = Queues::default();
+        q.received(Peer::Client, "c".into());
+        q.received(Peer::Server, "s".into());
+        q.server_unwritable();
+        assert!(!q.send_to_server("x".into()));
+        assert_eq!(q.next(None), Event::ServerUnwritable);
+        assert_eq!(q.next(None), Event::Server("s".into()));
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert_eq!(q.next(Some(soon)), Event::Deadline);
     }
 
     #[test]

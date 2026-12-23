@@ -1,7 +1,8 @@
 //! End to end, with a shell script standing in for an MCP server.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const SERVER: &str = r#"
 while IFS= read -r line; do
@@ -136,4 +137,53 @@ fn server_stderr_is_scrubbed_unless_passed() {
         assert_eq!(stderr.contains("hunter2"), pass, "{stderr}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[test]
+fn a_server_that_stops_accepting_input_ends_the_session() {
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-epipe", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("chaperone.yaml");
+    std::fs::write(
+        &policy,
+        "version: 1\ntools:\n  report:\n    mode: allow-write\n",
+    )
+    .unwrap();
+    // Closes its stdin, says so, and stays alive with stdout open.
+    let server = r#"exec 0<&-; echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'; exec sleep 30"#;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["wrap-mcp", "--policy"])
+        .arg(&policy)
+        .arg("--receipts")
+        .arg(dir.join("receipts.jsonl"))
+        .args(["--", "/bin/sh", "-c", server])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    stdout.read_line(&mut ready).unwrap();
+
+    // The client keeps its end open throughout.
+    let mut stdin = child.stdin.take().unwrap();
+    let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"report"}}"#;
+    writeln!(stdin, "{call}").unwrap();
+    let limit = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let exited = child.try_wait().unwrap().is_some();
+    if !exited {
+        child.kill().unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(exited, "still running: {stderr}");
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("cannot write to the server"), "{stderr}");
+    assert!(stderr.contains("tools/call `report` (id 7)"), "{stderr}");
+    drop(stdin);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

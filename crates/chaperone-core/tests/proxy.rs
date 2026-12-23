@@ -326,6 +326,9 @@ fn a_malformed_reply_does_not_settle_the_call() {
     for bad in [
         r#"{"jsonrpc":"2.0","id":1}"#,
         r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":"no"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":1.5,"message":"no"}}"#,
     ] {
         assert!(matches!(g.from_server(bad)[..], [Send::Log(_)]));
     }

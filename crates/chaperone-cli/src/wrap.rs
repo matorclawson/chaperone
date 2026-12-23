@@ -254,10 +254,14 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     }
     let mut deadline: Option<Instant> = None;
     let mut failure = None;
+    let mut unwritable = false;
     let mut stdout = std::io::stdout().lock();
 
     loop {
         if deadline.is_some() && gate.waiting() == 0 {
+            if unwritable {
+                break;
+            }
             queues.close_outgoing();
         }
         let sends = match queues.next(deadline) {
@@ -265,6 +269,12 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             Event::Server(line) => gate.from_server(&line),
             Event::ClientEnd => {
                 deadline = Some(Instant::now() + GRACE);
+                continue;
+            }
+            Event::ServerUnwritable => {
+                // Give answers to what was already written a chance to arrive.
+                unwritable = true;
+                deadline.get_or_insert_with(|| Instant::now() + GRACE);
                 continue;
             }
             Event::Broken(why) => {
@@ -296,7 +306,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             match out {
                 Send::Server(line) => {
                     if !queues.send_to_server(line) {
-                        eprintln!("chaperone: the server is not reading; dropped a reply");
+                        eprintln!("chaperone: cannot send to the server; dropped a message");
                     }
                 }
                 Send::Client(line) => {
@@ -307,6 +317,13 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
                 Send::Log(line) => eprintln!("chaperone: {line}"),
             }
         }
+    }
+
+    if unwritable {
+        failure = Some(match gate.unanswered().join(", ") {
+            calls if calls.is_empty() => "cannot write to the server".to_string(),
+            calls => format!("cannot write to the server, leaving: {calls}"),
+        });
     }
 
     // The server is our own child; do not leave it running.

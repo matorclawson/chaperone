@@ -485,7 +485,11 @@ impl<A: Approver> Gate<A> {
         };
         // A reply that is not one result or one error answers nothing: the
         // request stays in flight, and is reported if no real answer follows.
-        if message.contains_key("result") == message.contains_key("error") {
+        let error_shaped = message.get("error").is_none_or(|e| {
+            matches!(e.get("code"), Some(Json::Number(n)) if n.parse::<i64>().is_ok())
+                && e.get("message").and_then(Json::as_str).is_some()
+        });
+        if message.contains_key("result") == message.contains_key("error") || !error_shaped {
             return vec![Send::Log("dropped a malformed server response".into())];
         }
         let Some(pending) = self.pending.remove(&id.encode()) else {
