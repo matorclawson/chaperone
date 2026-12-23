@@ -32,3 +32,5 @@ An intent without a result is unresolved on restart, even if the runtime might h
 `fixtures/interleaved.jsonl` represents four attempts. The first and second share an idempotency key and have different attempt IDs. The second completes while the first is pending, then the first is recorded as uncertain. The third is denied after a confirmation prompt. The fourth has a durable intent and no result. Replaying the fixture must retain the fourth as unresolved and report the first as uncertain.
 
 `make contracts` runs the independent fixture check, `verify_fixtures.py`, with the Python standard library. It checks both schemas, the receipt encoding and chain, the attempt transitions and the card links, and that broken copies of the fixtures are rejected.
+
+The checker also replays synthetic logs for direct denial, dry run, a tool error after approval and a call that ends before dispatch. It checks that a dry run is terminal and that tool errors carry an output hash while `not-dispatched` results carry a null output hash.

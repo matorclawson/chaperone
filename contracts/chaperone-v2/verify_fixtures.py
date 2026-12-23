@@ -183,6 +183,40 @@ def must_reject(label, check, *args):
     raise AssertionError(f"accepted a broken input: {label}")
 
 
+def check_alternate_outcomes(records):
+    completed = next(record for record in records if record["outcome"] == "completed")
+    intent = records[completed["intent_seq"]]
+    confirmation = {
+        **intent, "phase": "gate", "outcome": "awaiting-confirmation",
+        "policy_decision": "require-confirmation",
+    }
+    denied = {**confirmation, "outcome": "denied", "policy_decision": "deny"}
+    dry_run = {**confirmation, "outcome": "dry-run", "policy_decision": "dry-run"}
+    tool_error = {**completed, "outcome": "tool-error", "intent_seq": 1}
+    not_dispatched = {
+        **completed, "outcome": "not-dispatched", "intent_seq": 0, "output_sha256": None,
+    }
+
+    for expected, log in (
+        ("denied", [denied]),
+        ("dry-run", [dry_run]),
+        ("tool-error", [confirmation, intent, tool_error]),
+        ("not-dispatched", [intent, not_dispatched]),
+    ):
+        _, attempts = replay(rehashed(log))
+        actual = {attempt_id: record["outcome"] for attempt_id, record in attempts.items()}
+        if actual != {intent["attempt_id"]: expected}:
+            raise ValueError(f"alternate log did not produce the expected outcome: {expected}")
+
+    must_reject("intent after dry run", replay, rehashed([dry_run, intent]))
+    must_reject("tool error without output", replay, rehashed([
+        confirmation, intent, {**tool_error, "output_sha256": None},
+    ]))
+    must_reject("not dispatched with output", replay, rehashed([
+        intent, {**not_dispatched, "output_sha256": completed["output_sha256"]},
+    ]))
+
+
 def check_rejections(data, cards, receipts):
     records = [json.loads(line) for line in data.splitlines()]
     if rehashed(records) != data:
@@ -229,6 +263,7 @@ def main():
     receipts, attempts = replay(data)
     cards = json.loads((ROOT / "fixtures/cards.json").read_bytes())
     verify_cards(cards, receipts)
+    check_alternate_outcomes(list(receipts.values()))
     rejected = check_rejections(data, cards, receipts)
 
     expected = ["uncertain", "completed", "denied", "authorized"]
@@ -239,6 +274,7 @@ def main():
     if first["idempotency_key"] != second["idempotency_key"]:
         raise ValueError("fixture must exercise a repeated idempotency key")
     print(f"v2 fixture: 7 receipts, 4 attempts, 2 cards, 1 unresolved intent, {rejected} rejections")
+    print("v2 alternate outcome checks passed")
 
 
 if __name__ == "__main__":
