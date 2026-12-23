@@ -201,6 +201,7 @@ def check_rejections(data, cards, receipts):
         "spaces": data.replace(b":", b": ", 1),
         "extra field": changed(0, note="x"),
         "boolean for integer": changed(0, duration_ms=False),
+        "year zero": changed(0, timestamp="0000-01-01T00:00:00Z"),
         "impossible date": changed(0, timestamp="2026-13-01T00:00:00Z"),
         "completed without output": changed(at, output_sha256=None),
         "wrong intent": changed(at, intent_seq=0),
