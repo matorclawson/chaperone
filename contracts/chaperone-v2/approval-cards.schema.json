@@ -1,0 +1,54 @@
+{
+  "$id": "https://github.com/rodriveracom/chaperone/contracts/chaperone-v2/approval-cards.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Chaperone Approval Cards",
+  "oneOf": [
+    { "$ref": "#/$defs/intervention" },
+    { "$ref": "#/$defs/result" }
+  ],
+  "$defs": {
+    "attemptId": {
+      "$ref": "side-effect-receipt-v2.schema.json#/properties/attempt_id"
+    },
+    "sha256": {
+      "$ref": "side-effect-receipt-v2.schema.json#/$defs/sha256"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "intervention": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "chaperone.intervention-card/v1" },
+        "attempt_id": { "$ref": "#/$defs/attemptId" },
+        "tool": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "summary": { "$ref": "#/$defs/summary" },
+        "dry_run_diff": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "risk_class": { "enum": ["low", "medium", "high"] },
+        "idempotency_key": { "$ref": "#/$defs/sha256" },
+        "expires_at": { "$ref": "side-effect-receipt-v2.schema.json#/properties/timestamp" },
+        "challenge": { "type": "string", "minLength": 16, "maxLength": 4096 },
+        "can_edit": { "type": "boolean" }
+      },
+      "required": [
+        "schema", "attempt_id", "tool", "summary", "risk_class",
+        "idempotency_key", "expires_at", "challenge", "can_edit"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "chaperone.result-card/v1" },
+        "attempt_id": { "$ref": "#/$defs/attemptId" },
+        "receipt_sha256": { "$ref": "#/$defs/sha256" },
+        "outcome": { "enum": ["completed", "tool-error", "not-dispatched", "uncertain"] },
+        "summary": { "$ref": "#/$defs/summary" }
+      },
+      "required": ["schema", "attempt_id", "receipt_sha256", "outcome", "summary"]
+    }
+  }
+}
