@@ -1,0 +1,23 @@
+{
+  "transactions": [
+    {
+      "id": "tx-card",
+      "state": "completed",
+      "updated_at": "2026-03-04T08:00:00Z"
+    },
+    {
+      "id": "tx-exchange",
+      "state": "completed",
+      "updated_at": "2026-03-02T10:00:05Z"
+    },
+    {
+      "id": "tx-topup",
+      "state": "completed",
+      "updated_at": "2026-03-01T10:00:00.500Z"
+    }
+  ],
+  "completed_leg_totals": {
+    "EUR": "116.30",
+    "GBP": "-109.90"
+  }
+}

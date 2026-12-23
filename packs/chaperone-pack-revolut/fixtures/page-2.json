@@ -1,0 +1,44 @@
+{
+  "observed_at": "2026-03-03T11:00:01Z",
+  "next_to": null,
+  "transactions": [
+    {
+      "id": "tx-exchange",
+      "type": "exchange",
+      "state": "completed",
+      "created_at": "2026-03-02T10:00:00Z",
+      "updated_at": "2026-03-02T10:00:05Z",
+      "legs": [
+        {
+          "leg_id": "00000000-0000-4000-8002-000000000002",
+          "account_id": "00000000-0000-4000-8001-000000000001",
+          "amount": "-100.00",
+          "currency": "GBP",
+          "fee": "0.50"
+        },
+        {
+          "leg_id": "00000000-0000-4000-8002-000000000003",
+          "account_id": "00000000-0000-4000-8001-000000000002",
+          "amount": "116.30",
+          "currency": "EUR"
+        }
+      ]
+    },
+    {
+      "id": "tx-topup",
+      "type": "topup",
+      "state": "pending",
+      "created_at": "2026-03-01T10:00:00Z",
+      "updated_at": "2026-03-01T10:00:00Z",
+      "legs": [
+        {
+          "leg_id": "00000000-0000-4000-8002-000000000004",
+          "account_id": "00000000-0000-4000-8001-000000000001",
+          "amount": "0.20",
+          "currency": "GBP"
+        }
+      ]
+    }
+  ],
+  "normalization_version": "revolut-business-read-1"
+}
