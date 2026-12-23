@@ -82,6 +82,10 @@ fn broken_attempts_are_refused() {
         ("extra field", changed(0, "note", text("x"))),
         ("bad attempt id", changed(0, "attempt_id", text("x"))),
         (
+            "year zero",
+            changed(0, "timestamp", text("0000-01-01T00:00:00Z")),
+        ),
+        (
             "impossible date",
             changed(0, "timestamp", text("2026-02-29T00:00:00Z")),
         ),

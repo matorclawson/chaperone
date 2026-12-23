@@ -145,6 +145,9 @@ fn is_instant(s: &str) -> bool {
     }
     let number = |from: usize| s[from..from + 2].parse::<u32>().unwrap_or(u32::MAX);
     let year = number(0) * 100 + number(2);
+    if year == 0 {
+        return false;
+    }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match number(5) {
         2 => 28 + u32::from(leap),
