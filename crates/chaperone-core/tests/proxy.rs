@@ -365,3 +365,26 @@ fn json_round_trips_and_rejects() {
         assert!(Json::parse(bad).is_none());
     }
 }
+
+#[test]
+fn media_over_the_ceiling_is_named_not_cut_into_text() {
+    let path = log("oversize-media");
+    let writer = ReceiptWriter::open(&path).unwrap();
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut gate = Gate::new(Policy::parse(POLICY).unwrap(), writer, &mut answer).pass_media();
+    let image = format!(
+        r#"{{"type":"image","mimeType":"image/png","data":"{}"}}"#,
+        "AAAA".repeat(200)
+    );
+    gate.from_client(&call(1, "read", "{}"));
+    let out = gate.from_server(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":"made"}},{image}]}}}}"#
+    ));
+    let shown = to_client(&out);
+    assert!(shown.contains("media over the output ceiling"), "{shown}");
+    assert!(shown.contains("made") && !shown.contains("AAAA"), "{shown}");
+    assert_eq!(receipt::verify(&path).unwrap().count, 2);
+}

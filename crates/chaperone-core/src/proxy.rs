@@ -127,6 +127,26 @@ fn is_media(members: &BTreeMap<String, Json>) -> bool {
         if m.strip_prefix(k).is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// Replaces every image and audio block with a note, for a result too large to
+/// deliver: cut to fit, its data would be a useless fragment of text.
+fn drop_media(value: &mut Json) {
+    if matches!(value, Json::Object(m) if is_media(m)) {
+        *value = Json::object([
+            ("type", Json::str("text")),
+            (
+                "text",
+                Json::str("[chaperone: media over the output ceiling withheld]"),
+            ),
+        ]);
+        return;
+    }
+    match value {
+        Json::Array(items) => items.iter_mut().for_each(drop_media),
+        Json::Object(members) => members.values_mut().for_each(drop_media),
+        _ => {}
+    }
+}
+
 fn is_base64(s: &str) -> bool {
     let body = s.trim_end_matches('=');
     s.len().is_multiple_of(4)
@@ -606,8 +626,12 @@ impl<A: Approver> Gate<A> {
             _ => clean(&mut body, false, self.pass_media),
         }
 
-        let size = body.encode().len();
+        let mut size = body.encode().len();
         if let Some(call) = pending.call {
+            if size > call.max_output_bytes && self.pass_media {
+                drop_media(&mut body);
+                size = body.encode().len();
+            }
             // What the server reported, whatever the ceiling then delivers.
             let failed = field == "error" || body.get("isError") == Some(&Json::Bool(true));
             let mut field = field;
