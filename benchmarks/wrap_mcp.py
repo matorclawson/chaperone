@@ -2,6 +2,7 @@
 """Measure a local echo tool directly and through a receipt-writing proxy."""
 
 import argparse
+from hashlib import sha256
 import json
 import math
 import os
@@ -29,6 +30,11 @@ TIMEOUT = 15
 
 def tool_result(sample):
     return {"content": [{"type": "text", "text": f"sample-{sample}"}], "isError": False}
+
+
+def body_hash(body):
+    # Benchmark bodies contain only ASCII keys and values with no control characters.
+    return sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def echo_server():
@@ -133,6 +139,47 @@ def measure(command, calls, concurrency):
     }
 
 
+def verify_calls(log, calls):
+    remaining = {body_hash({"sample": sample}): sample for sample in range(1, calls + 1)}
+    intents = {}
+    with log.open(encoding="utf-8") as stream:
+        for line in stream:
+            record = json.loads(line)
+            input_hash = record["input_sha256"]
+            sample = remaining.get(input_hash)
+            if sample is None or record["tool"] != "bench_echo" or record["policy_decision"] != "allow":
+                raise RuntimeError(f"unexpected benchmark receipt at seq {record['seq']}")
+
+            output_hash = record["output_sha256"]
+            if record["schema"] == "chaperone.side-effect-receipt/v1":
+                intent = output_hash is None
+            elif record["schema"] == "chaperone.side-effect-receipt/v2":
+                phase = record["phase"], record["outcome"]
+                if phase not in {("intent", "authorized"), ("result", "completed")}:
+                    raise RuntimeError(f"unexpected receipt phase or outcome for sample {sample}: {phase}")
+                intent = phase == ("intent", "authorized")
+            else:
+                raise RuntimeError(f"unsupported benchmark receipt schema: {record['schema']}")
+
+            if intent:
+                if input_hash in intents:
+                    raise RuntimeError(f"duplicate intent receipt for sample {sample}")
+                intents[input_hash] = record
+                continue
+
+            earlier = intents.pop(input_hash, None)
+            if earlier is None or output_hash != body_hash(tool_result(sample)):
+                raise RuntimeError(f"missing intent or incorrect result receipt for sample {sample}")
+            if "attempt_id" in record and (
+                record["attempt_id"] != earlier["attempt_id"] or record["intent_seq"] != earlier["seq"]
+            ):
+                raise RuntimeError(f"result receipt refers to the wrong intent for sample {sample}")
+            del remaining[input_hash]
+
+    if remaining:
+        raise RuntimeError(f"missing complete receipt pairs for {len(remaining)} benchmark calls")
+
+
 def verify_log(binary, log, calls):
     verified = subprocess.run(
         [binary, "receipts", "verify", str(log)], capture_output=True,
@@ -141,6 +188,7 @@ def verify_log(binary, log, calls):
     match = re.fullmatch(r"ok: (\d+) receipt\(s\), head ([0-9a-f]{64})\n", verified.stdout)
     if not match or int(match[1]) != 2 * calls:
         raise RuntimeError(f"expected {2 * calls} verified receipts, got {verified.stdout.strip()}")
+    verify_calls(log, calls)
     return {"count": int(match[1]), "head": match[2]}
 
 
