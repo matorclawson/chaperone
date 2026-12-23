@@ -54,6 +54,14 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
   calls that need approval are denied. Other messages wait while it is asking.
 - Sampling, roots and elicitation are not supported: server requests other than
   `ping` are refused.
+- A signed link to a generated file can look like a secret and arrive broken.
+  A tool's `signed_url_hosts: cdn.example.com,files.example.com` stops the
+  random-looking-text rule from applying to the query strings of `https` URLs on
+  exactly those hosts, in that tool's `wrap-mcp` results. It is off unless set.
+  The risk: a secret that only looks random, in such a query, reaches the model,
+  including one the server puts there. Every other rule still applies, so a link
+  whose query holds a `token=` or a known key prefix is still redacted.
+  `chaperone run` ignores the setting.
 - Image and audio blocks cannot be scanned, so they are withheld unless you
   pass `--pass-media`. Passed media still counts toward the output
   ceiling; a result over it loses its media, so raise `max_output_bytes` for

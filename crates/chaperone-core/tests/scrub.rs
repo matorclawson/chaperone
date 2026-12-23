@@ -1,4 +1,4 @@
-use chaperone_core::scrub::{redact, scrub, TRUNCATION_MARKER};
+use chaperone_core::scrub::{redact, redact_allowing, scrub, TRUNCATION_MARKER};
 
 /// Joined at run time so that no scanner sees a credential in the source.
 fn fake(prefix: &str) -> String {
@@ -106,5 +106,48 @@ fn redaction_happens_before_truncation() {
     let t = fake("ghp_");
     for max in 0..60 {
         assert!(!scrub(&format!("x {t} y"), max).contains("ghp_A"));
+    }
+}
+
+#[test]
+fn a_listed_host_keeps_only_its_random_looking_query() {
+    let hosts = ["cdn.example.com".to_string()];
+    let random = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAcFiLoRu";
+    let kept = |text: String| assert_eq!(redact_allowing(&text, &hosts), text);
+    let cut = |text: String| {
+        let out = redact_allowing(&text, &hosts);
+        assert!(out.contains("[REDACTED:"), "{out}");
+    };
+    let signed = format!("https://cdn.example.com/a.png?sig={random}&w=8");
+    assert!(redact(&signed).contains("[REDACTED:"));
+    assert_eq!(redact_allowing(&signed, &[]), redact(&signed));
+    kept(signed.clone());
+    kept(format!("see ({signed}) and \"{signed}\""));
+    // The host must be exactly the one listed, over https.
+    for url in [
+        "http://cdn.example.com/a",
+        "https://example.com/a",
+        "https://x.cdn.example.com/a",
+        "https://cdn.example.com.evil.test/a",
+        "https://cdn.example.com@evil.test/a",
+        "https://user@cdn.example.com/a",
+        "https://cdn.example.com:8443/a",
+        "https://evil.test/a?u=https://cdn.example.com/a",
+    ] {
+        cut(format!("{url}?sig={random}"));
+    }
+    // Only the query: not the path, the fragment or text after the URL.
+    cut(format!("https://cdn.example.com/{random}"));
+    cut(format!("https://cdn.example.com/a?w=8#{random}"));
+    cut(format!("https://cdn.example.com/a?w=8 {random}"));
+    // Every other detector still applies inside the query.
+    for secret in [
+        "token=abc123",
+        "k=ghp_abcdefgh12345678",
+        "k=eyJhbGci.eyJzdWIi.c2ln",
+        "to=someone@example.com",
+        "card=4111111111111111",
+    ] {
+        cut(format!("https://cdn.example.com/a?{secret}"));
     }
 }
