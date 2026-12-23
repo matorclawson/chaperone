@@ -232,6 +232,24 @@ impl<A: Approver> Gate<A> {
             .map_err(|e| e.to_string())
     }
 
+    /// The unanswered requests, for the operator: tool calls by name, others
+    /// by method.
+    pub fn unanswered(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .pending
+            .iter()
+            .map(|(id, p)| {
+                let what = match &p.call {
+                    Some(call) => format!("tools/call `{}`", call.tool),
+                    None => p.method.clone(),
+                };
+                crate::card::visible(&format!("{what} (id {id})")).replace('\n', " ")
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
     pub fn from_client(&mut self, line: &str) -> Vec<Send> {
         let Some(message @ Json::Object(_)) = Json::parse(line) else {
             return vec![error(&Json::Null, -32700, "not one strict JSON object")];

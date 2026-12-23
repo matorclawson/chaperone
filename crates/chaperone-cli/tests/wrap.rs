@@ -62,3 +62,52 @@ fn proxies_a_server_process() {
     assert_eq!(chaperone_core::receipt::verify(&receipts).unwrap().count, 3);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn an_unanswered_call_is_a_failure() {
+    // One server stays silent and alive, the other exits without answering.
+    for (name, server, why) in [
+        (
+            "silent",
+            "cat >/dev/null; exec sleep 30",
+            "did not answer in time",
+        ),
+        ("gone", "read -r line", "ended early"),
+    ] {
+        let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("chaperone.yaml");
+        let receipts = dir.join("receipts.jsonl");
+        let _ = std::fs::remove_file(&receipts);
+        std::fs::write(
+            &policy,
+            "version: 1\ntools:\n  report:\n    mode: allow-write\n",
+        )
+        .unwrap();
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["wrap-mcp", "--policy"])
+            .arg(&policy)
+            .arg("--receipts")
+            .arg(&receipts)
+            .args(["--", "/bin/sh", "-c", server])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"report"}}"#;
+        writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+
+        assert_eq!(out.status.code(), Some(2), "{name}: {stderr}");
+        assert!(stderr.contains(why), "{name}: {stderr}");
+        assert!(
+            stderr.contains("tools/call `report` (id 7)"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(chaperone_core::receipt::verify(&receipts).unwrap().count, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

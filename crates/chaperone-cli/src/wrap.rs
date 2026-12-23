@@ -234,11 +234,24 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             Ok(Line::ServerEnd) => {
                 if deadline.is_none() || gate.waiting() > 0 {
-                    failure = Some("the server ended early".to_string());
+                    failure = Some(match gate.unanswered().join(", ") {
+                        calls if calls.is_empty() => "the server ended early".to_string(),
+                        calls => format!("the server ended early, leaving: {calls}"),
+                    });
                 }
                 break;
             }
-            Err(_) => break,
+            Err(_) => {
+                // The grace period ran out. A server that merely ignores the
+                // closed stdin is fine; an unanswered request is not.
+                if gate.waiting() > 0 {
+                    failure = Some(format!(
+                        "the server did not answer in time: {}",
+                        gate.unanswered().join(", ")
+                    ));
+                }
+                break;
+            }
         };
         for out in sends {
             match out {
