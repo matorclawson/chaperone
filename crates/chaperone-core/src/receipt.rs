@@ -1,6 +1,9 @@
 //! Hash-chained JSONL side-effect receipts
 //! (`contracts/chaperone-v1/side-effect-receipt-v1.schema.json`).
 //!
+//! Verification also reads the proposed v2 (`contracts/chaperone-v2`). The
+//! writer appends v1 only.
+//!
 //! Each line commits to the one before it, so an edit, removal or reorder in
 //! the middle is detected. Cutting lines off the end, or rewriting the whole
 //! file, is only detected by comparing with a head hash kept elsewhere.
@@ -14,6 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::json::{self, Object, Value};
 use crate::policy::Decision;
 use crate::sha256;
+
+mod v2;
+use v2::{Attempts, State};
 
 pub const SCHEMA: &str = "chaperone.side-effect-receipt/v1";
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -142,7 +148,7 @@ pub fn idempotency_key(tool: &str, input: &[u8]) -> String {
     sha256::hex(&data)
 }
 
-fn timestamp(unix_seconds: u64) -> String {
+pub(crate) fn timestamp(unix_seconds: u64) -> String {
     let (days, secs) = (unix_seconds / 86_400, unix_seconds % 86_400);
     // Howard Hinnant's civil_from_days, for days since 1970-01-01.
     let z = days + 719_468;
@@ -161,7 +167,8 @@ fn timestamp(unix_seconds: u64) -> String {
     )
 }
 
-fn check_line(line: &str, head: &Head) -> Result<String, &'static str> {
+/// The record on one line and its hash, once the chain fields agree with `head`.
+fn check_line(line: &str, head: &Head) -> Result<(Object, String), &'static str> {
     let mut obj = json::decode_canonical(line).ok_or("not a canonical receipt")?;
     let Some(Value::Str(claimed)) = obj.remove("receipt_sha256") else {
         return Err("missing receipt_sha256");
@@ -169,20 +176,30 @@ fn check_line(line: &str, head: &Head) -> Result<String, &'static str> {
     if sha256::hex(json::encode(&obj).as_bytes()) != claimed {
         return Err("hash does not match content");
     }
-    if obj.get("schema") != Some(&Value::Str(SCHEMA.into())) {
-        return Err("unknown schema");
-    }
     if obj.get("seq") != Some(&Value::Int(head.count)) {
         return Err("sequence break");
     }
     if obj.get("prev_sha256") != Some(&Value::Str(head.sha256.clone())) {
         return Err("chain break");
     }
-    check_fields(&obj)?;
-    Ok(claimed)
+    Ok((obj, claimed))
 }
 
-fn verify_reader(reader: impl Read) -> Result<Head, ReceiptError> {
+/// A log that verifies, with the calls that need reconciling. Both lists hold
+/// attempt ids in log order and are empty for a v1 log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub head: Head,
+    pub version: u8,
+    /// Authorized, with no result: the call may or may not have run.
+    pub unresolved: Vec<String>,
+    /// Recorded as possibly run, with no reliable result.
+    pub uncertain: Vec<String>,
+}
+
+fn verify_reader(reader: impl Read) -> Result<Report, ReceiptError> {
+    let mut version = None;
+    let mut attempts = Attempts::default();
     let mut reader = BufReader::new(reader);
     let mut head = Head {
         count: 0,
@@ -194,19 +211,71 @@ fn verify_reader(reader: impl Read) -> Result<Head, ReceiptError> {
         let mut buf = Vec::new();
         reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf)?;
         if buf.is_empty() {
-            return Ok(head);
+            return Ok(Report {
+                head,
+                version: version.unwrap_or(1),
+                unresolved: attempts.in_state(|s| matches!(s, State::Authorized(_))),
+                uncertain: attempts.in_state(|s| s == State::Uncertain),
+            });
         }
         if buf.pop() != Some(b'\n') {
             return Err(corrupt("incomplete or oversized line"));
         }
         let text = std::str::from_utf8(&buf).map_err(|_| corrupt("not UTF-8"))?;
-        head.sha256 = check_line(text, &head).map_err(corrupt)?;
+        let (obj, hash) = check_line(text, &head).map_err(corrupt)?;
+        let found = match obj.get("schema") {
+            Some(Value::Str(s)) if s == SCHEMA => 1,
+            Some(Value::Str(s)) if s == v2::SCHEMA => 2,
+            _ => return Err(corrupt("unknown schema")),
+        };
+        // A log keeps the version of its first record.
+        if *version.get_or_insert(found) != found {
+            return Err(corrupt("mixed schema versions"));
+        }
+        if found == 1 {
+            check_fields(&obj)
+        } else {
+            attempts.apply(&obj, head.count)
+        }
+        .map_err(corrupt)?;
+        head.sha256 = hash;
         head.count = line;
     }
 }
 
+/// Makes a directory's entries survive a crash; syncing a file alone does not
+/// persist its name.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// `create_dir_all`, with every new directory's entry synced to disk.
+pub fn create_dir_durably(dir: &Path) -> io::Result<()> {
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|d| !d.as_os_str().is_empty() && !d.exists())
+        .collect();
+    std::fs::create_dir_all(dir)?;
+    for made in missing.iter().rev() {
+        sync_dir(made.parent().unwrap_or(made))?;
+    }
+    Ok(())
+}
+
 /// Checks the whole chain and returns its head.
 pub fn verify(path: &Path) -> Result<Head, ReceiptError> {
+    Ok(inspect(path)?.head)
+}
+
+/// Like [`verify`], and also says which calls need reconciling.
+pub fn inspect(path: &Path) -> Result<Report, ReceiptError> {
     verify_reader(File::open(path)?)
 }
 
@@ -215,6 +284,7 @@ pub struct ReceiptWriter {
     file: File,
     head: Head,
     poisoned: bool,
+    uncommitted: bool,
 }
 
 impl ReceiptWriter {
@@ -230,11 +300,22 @@ impl ReceiptWriter {
             std::fs::TryLockError::Error(e) => ReceiptError::Io(e),
         })?;
         file.rewind()?;
-        let head = verify_reader(&file)?;
+        let report = verify_reader(&file)?;
+        if report.version != 1 {
+            return Err(ReceiptError::Corrupt {
+                line: 1,
+                reason: "a v2 log; this writer appends v1",
+            });
+        }
+        let head = report.head;
+        // The log and its name are on disk before any receipt is relied on.
+        file.sync_all()?;
+        sync_dir(path.parent().unwrap_or(Path::new(".")))?;
         Ok(Self {
             file,
             head,
             poisoned: false,
+            uncommitted: false,
         })
     }
 
@@ -242,9 +323,38 @@ impl ReceiptWriter {
         &self.head
     }
 
+    /// Whether some appended receipt may not be on disk yet.
+    pub fn uncommitted(&self) -> bool {
+        self.uncommitted
+    }
+
+    /// Syncs every receipt appended so far. Until this returns `Ok`, nothing
+    /// that depends on them may happen.
+    pub fn commit(&mut self) -> Result<(), ReceiptError> {
+        if self.poisoned {
+            return Err(ReceiptError::Poisoned);
+        }
+        if self.uncommitted {
+            if let Err(e) = self.file.sync_data() {
+                self.poisoned = true;
+                return Err(e.into());
+            }
+            self.uncommitted = false;
+        }
+        Ok(())
+    }
+
     /// Appends and syncs one receipt. If this fails for an allowed call, the
     /// caller must not report success.
     pub fn append(&mut self, event: &Event<'_>) -> Result<Head, ReceiptError> {
+        let head = self.append_deferred(event)?;
+        self.commit()?;
+        Ok(head)
+    }
+
+    /// Appends without syncing, so that one [`commit`](Self::commit) can
+    /// cover many receipts.
+    pub fn append_deferred(&mut self, event: &Event<'_>) -> Result<Head, ReceiptError> {
         if self.poisoned {
             return Err(ReceiptError::Poisoned);
         }
@@ -281,14 +391,11 @@ impl ReceiptWriter {
         let mut line = json::encode(&obj);
         line.push('\n');
 
-        let written = self
-            .file
-            .write_all(line.as_bytes())
-            .and_then(|()| self.file.sync_data());
-        if let Err(e) = written {
+        if let Err(e) = self.file.write_all(line.as_bytes()) {
             self.poisoned = true;
             return Err(e.into());
         }
+        self.uncommitted = true;
         self.head = Head {
             count: self.head.count + 1,
             sha256: hash,

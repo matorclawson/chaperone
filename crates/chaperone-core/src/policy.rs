@@ -9,10 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
+
+use crate::breaker::Caps;
 
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES_LIMIT: usize = 16 * 1024 * 1024;
+const DEFAULT_CAPS: Caps = Caps {
+    max_repeats: 3,
+    max_calls: 60,
+    window: Duration::from_secs(60),
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -80,6 +88,8 @@ impl Decision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolPolicy {
     pub mode: Mode,
+    /// The operator's statement of what the tool does; `read-only` needs it.
+    pub effect: Effect,
     pub max_output_bytes: usize,
 }
 
@@ -87,6 +97,7 @@ pub struct ToolPolicy {
 pub struct Policy {
     default: Mode,
     max_output_bytes: usize,
+    caps: Caps,
     tools: BTreeMap<String, ToolPolicy>,
 }
 
@@ -119,25 +130,22 @@ fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b))
 }
 
-fn size(line: usize, s: &str) -> Result<usize, PolicyError> {
+fn number(line: usize, key: &str, s: &str, most: usize) -> Result<usize, PolicyError> {
     match s.parse::<usize>() {
-        Ok(n)
-            if (1..=MAX_OUTPUT_BYTES_LIMIT).contains(&n)
-                && s.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            Ok(n)
-        }
-        _ => err(
-            line,
-            format!("max_output_bytes must be 1..={MAX_OUTPUT_BYTES_LIMIT}"),
-        ),
+        Ok(n) if (1..=most).contains(&n) && s.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
+        _ => err(line, format!("{key} must be 1..={most}")),
     }
+}
+
+fn size(line: usize, s: &str) -> Result<usize, PolicyError> {
+    number(line, "max_output_bytes", s, MAX_OUTPUT_BYTES_LIMIT)
 }
 
 #[derive(Default)]
 struct PendingTool {
     line: usize,
     mode: Option<Mode>,
+    effect: Option<Effect>,
     max_output_bytes: Option<usize>,
 }
 
@@ -147,6 +155,7 @@ impl Policy {
         Self {
             default: Mode::Deny,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            caps: DEFAULT_CAPS,
             tools: BTreeMap::new(),
         }
     }
@@ -172,6 +181,8 @@ impl Policy {
         let mut version = false;
         let mut default = None;
         let mut limit = None;
+        let mut caps = DEFAULT_CAPS;
+        let mut set = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut pending: BTreeMap<String, PendingTool> = BTreeMap::new();
         // The open top-level section and, under `tools`, the open tool.
@@ -229,9 +240,18 @@ impl Policy {
                         _ => return err(n, format!("unknown or malformed key `{key}`")),
                     }
                 }
-                (2, Some("limits"), Some(v)) if key == "max_output_bytes" => {
-                    if limit.replace(size(n, v)?).is_some() {
-                        return err(n, "duplicate key `max_output_bytes`");
+                (2, Some("limits"), Some(v)) => {
+                    if !set.insert(key.to_string()) {
+                        return err(n, format!("duplicate key `{key}`"));
+                    }
+                    match key {
+                        "max_output_bytes" => limit = Some(size(n, v)?),
+                        "max_repeats" => caps.max_repeats = number(n, key, v, 10_000)?,
+                        "max_calls" => caps.max_calls = number(n, key, v, 10_000)?,
+                        "window_seconds" => {
+                            caps.window = Duration::from_secs(number(n, key, v, 86_400)? as u64)
+                        }
+                        _ => return err(n, format!("unknown limit `{key}`")),
                     }
                 }
                 (2, Some("tools"), None) => {
@@ -253,6 +273,14 @@ impl Policy {
                             Some(m) => entry.mode.replace(m).is_some(),
                             None => return err(n, format!("unknown mode `{v}`")),
                         },
+                        "effect" => {
+                            let effect = match v {
+                                "read" => Effect::Read,
+                                "write" => Effect::Write,
+                                _ => return err(n, "effect must be read or write"),
+                            };
+                            entry.effect.replace(effect).is_some()
+                        }
                         "max_output_bytes" => entry.max_output_bytes.replace(size(n, v)?).is_some(),
                         _ => return err(n, format!("unknown tool setting `{key}`")),
                     };
@@ -269,7 +297,7 @@ impl Policy {
         }
         for name in ["limits", "tools"] {
             let has_child = match name {
-                "limits" => limit.is_some(),
+                "limits" => !set.is_empty(),
                 _ => !pending.is_empty(),
             };
             if seen.contains(name) && !has_child {
@@ -287,6 +315,7 @@ impl Policy {
                 name,
                 ToolPolicy {
                     mode,
+                    effect: p.effect.unwrap_or(Effect::Unknown),
                     max_output_bytes,
                 },
             );
@@ -294,6 +323,7 @@ impl Policy {
         Ok(Self {
             default: default.unwrap_or(Mode::Deny),
             max_output_bytes,
+            caps,
             tools,
         })
     }
@@ -306,8 +336,18 @@ impl Policy {
     pub fn for_tool(&self, name: &str) -> ToolPolicy {
         self.tools.get(name).cloned().unwrap_or(ToolPolicy {
             mode: self.default,
+            effect: Effect::Unknown,
             max_output_bytes: self.max_output_bytes,
         })
+    }
+
+    pub fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// The ceiling for output that belongs to no listed tool.
+    pub fn max_output_bytes(&self) -> usize {
+        self.max_output_bytes
     }
 
     pub fn decide(&self, tool: &str, effect: Effect) -> Decision {

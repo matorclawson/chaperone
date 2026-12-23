@@ -3,9 +3,13 @@
 A fail-closed boundary for agent tool calls: put it under an existing MCP
 server, skill or tool without rewriting it.
 
-**Status: Milestone 0.** The library and three small commands exist. Nothing
-wraps or intercepts tools yet: `wrap-mcp`, `mcp-to-cli`, `wrap-skill`, the
-Python and JS bindings and the approval cards are later milestones.
+**Status: Milestone 1 in review.** `wrap-mcp` puts the gate in front of a stdio
+MCP server. `mcp-to-cli`, `wrap-skill`, the Python and JS bindings and the web
+approval card are later milestones.
+
+```sh
+chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server
+```
 
 | Crate | Contents |
 | --- | --- |
@@ -24,10 +28,33 @@ echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
+- The proxy used about 3 MiB of memory on macOS with small calls, one at a time
+  or 32 in flight. Memory grows with payload size: with 1 MiB arguments and 8
+  in flight it peaked at 77 MiB, so the 5 MiB target does not cover large
+  payloads.
 - `read-only` depends on the caller knowing a call's effect from a source the
   operator trusts.
 - Scrubbing is heuristic. Short, low-entropy or hex-only secrets with no
   telling name are not detected, and some harmless text is redacted.
+- The approval prompt needs a terminal the proxy has to itself. A full-screen
+  client on the same terminal competes for your keystrokes; with no terminal,
+  calls that need approval are denied. Other messages wait while it is asking.
+- Sampling, roots and elicitation are not supported: server requests other than
+  `ping` are refused.
+- Image and audio blocks cannot be scanned, so they are withheld unless you
+  pass `--pass-media`. The server's stderr is redacted line by line unless you
+  pass `--pass-server-stderr`. A list's `nextCursor` is returned unchanged.
+- Only stdio MCP is handled, not HTTP.
+- Redacting by field name can change the type of a value (a numeric `tokens`
+  field becomes a string).
+- The loop breaker forgets its counts when the proxy restarts. It caps repeats;
+  it does not return an earlier result for the same key.
+- A receipt is synced to disk before and after each allowed call.
+  Calls that are waiting together share a sync. The cost follows the disk's
+  sync time. On the measured macOS disk, with a sync of about 4 ms, it was
+  under 1 ms per call with 32 or 64 in flight, about 1.0 to 1.2 ms with 8, and
+  about 8 to 9 ms for a lone call, which pays for two syncs itself. On a busy
+  machine syncs were slower and these figures were often exceeded.
 - A receipt chain detects edits inside the log. Detecting a cut-off tail or a
   full rewrite needs the head hash kept somewhere else.
 - The receipt writer targets macOS and Linux.

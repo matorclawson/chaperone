@@ -1,3 +1,6 @@
+mod queue;
+mod wrap;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -5,6 +8,8 @@ use std::process::ExitCode;
 use chaperone_core::{policy, receipt, scrub};
 
 const USAGE: &str = "usage:
+  chaperone wrap-mcp [--policy FILE] [--receipts FILE] [--pass-media]
+                     [--pass-server-stderr] -- <mcp server command>
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
@@ -30,13 +35,23 @@ fn scrub_stdin(max: usize) -> Result<(), String> {
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
+        ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["policy", "check", path] => {
             let p = policy::Policy::load(Path::new(path)).map_err(|e| e.to_string())?;
             println!("ok: {} tool rule(s)", p.tool_count());
         }
         ["receipts", "verify", path] => {
-            let head = receipt::verify(Path::new(path)).map_err(|e| e.to_string())?;
-            println!("ok: {} receipt(s), head {}", head.count, head.sha256);
+            let report = receipt::inspect(Path::new(path)).map_err(|e| e.to_string())?;
+            println!(
+                "ok: {} receipt(s), head {}",
+                report.head.count, report.head.sha256
+            );
+            for id in &report.unresolved {
+                eprintln!("unresolved: attempt {id} was authorized and has no result");
+            }
+            for id in &report.uncertain {
+                eprintln!("uncertain: attempt {id} may or may not have taken effect");
+            }
         }
         ["scrub"] => scrub_stdin(policy::DEFAULT_MAX_OUTPUT_BYTES)?,
         ["scrub", "--max-bytes", n] => scrub_stdin(n.parse().map_err(|_| USAGE.to_string())?)?,

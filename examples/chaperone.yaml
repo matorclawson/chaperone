@@ -3,8 +3,12 @@ version: 1
 default: deny          # deny | read-only | confirm
 limits:
   max_output_bytes: 65536
+  max_repeats: 3       # identical calls per window
+  max_calls: 60        # calls per tool per window
+  window_seconds: 60
 tools:
   search_docs:
     mode: read-only
+    effect: read       # your statement, never the server's; read-only needs it
   send_email:
     mode: confirm

@@ -79,6 +79,21 @@ fn tampering_is_detected_and_blocks_writing() {
 }
 
 #[test]
+fn deferred_receipts_are_uncommitted_until_one_commit() {
+    let log = Temp::new("deferred");
+    let mut w = ReceiptWriter::open(&log.0).unwrap();
+    for tool in ["a", "b", "c"] {
+        w.append_deferred(&event(tool)).unwrap();
+        assert!(w.uncommitted());
+    }
+    w.commit().unwrap();
+    assert!(!w.uncommitted());
+    w.append(&event("d")).unwrap();
+    assert!(!w.uncommitted());
+    assert_eq!(receipt::verify(&log.0).unwrap().count, 4);
+}
+
+#[test]
 fn second_writer_is_refused() {
     let log = Temp::new("lock");
     let _first = ReceiptWriter::open(&log.0).unwrap();
@@ -106,6 +121,17 @@ fn tool_length_is_counted_in_characters() {
         w.append(&event(&tool)).unwrap();
     }
     assert_eq!(receipt::verify(&log.0).unwrap().count, 2);
+}
+
+#[test]
+fn new_log_directories_are_created_and_synced() {
+    let root = std::env::temp_dir().join(format!("chaperone-{}-dirs", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dir = root.join("a/b");
+    receipt::create_dir_durably(&dir).unwrap();
+    receipt::create_dir_durably(&dir).unwrap();
+    ReceiptWriter::open(&dir.join("r.jsonl")).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
