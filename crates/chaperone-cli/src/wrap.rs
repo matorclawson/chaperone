@@ -105,7 +105,7 @@ fn release<A: Approver>(
         match out {
             Send::Server(line) => {
                 if !queues.send_to_server(line) {
-                    eprintln!("chaperone: cannot send to the server; dropped a message");
+                    return Err("cannot send a queued message to the server".into());
                 }
             }
             Send::Client(line) => {
@@ -344,29 +344,37 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         };
         let mut held = Vec::new();
         let mut batched = 0;
-        let mut bytes = 0;
+        let mut input_bytes = 0;
+        let mut outgoing_bytes = 0;
         let mut sent = Ok(());
         while let Some(event) = next.take() {
             if let Event::Client(line) | Event::Server(line) = &event {
-                bytes += line.len();
+                input_bytes += line.len();
             }
-            match event {
+            let sends = match event {
                 Event::Client(line) => {
                     if gate.will_ask(&line) {
                         sent = release(&mut gate, &mut held, &queues, &mut stdout);
                         if sent.is_err() {
                             break;
                         }
+                        outgoing_bytes = 0;
                     }
-                    held.extend(gate.from_client(&line));
+                    gate.from_client(&line)
                 }
-                Event::Server(line) => held.extend(gate.from_server(&line)),
-                _ => {}
+                Event::Server(line) => gate.from_server(&line),
+                _ => unreachable!("only message events enter a batch"),
+            };
+            for out in sends {
+                if let Send::Server(line) = &out {
+                    outgoing_bytes += line.len();
+                }
+                held.push(out);
             }
             batched += 1;
-            // The size limit keeps what is held within what the server's
-            // queue accepts on release.
-            if batched < MAX_BATCH && bytes < MAX_BYTES {
+            // The queue measures encoded lines. Each limit allows the final
+            // message in the batch to cross its threshold.
+            if batched < MAX_BATCH && input_bytes < MAX_BYTES && outgoing_bytes < MAX_BYTES {
                 next = queues.try_next();
             }
         }
