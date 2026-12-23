@@ -66,6 +66,26 @@ fn the_contract_fixture_verifies_and_names_what_to_reconcile() {
 }
 
 #[test]
+fn tool_errors_and_not_dispatched_results_close_their_attempts() {
+    let mut log_records = records();
+    let completed = log_records
+        .iter_mut()
+        .find(|record| record["outcome"] == Value::Str("completed".into()))
+        .unwrap();
+    completed.insert("outcome".into(), Value::Str("tool-error".into()));
+    let uncertain = log_records
+        .iter_mut()
+        .find(|record| record["outcome"] == Value::Str("uncertain".into()))
+        .unwrap();
+    uncertain.insert("outcome".into(), Value::Str("not-dispatched".into()));
+
+    let log = Temp::new("terminal-results", &chained(&log_records));
+    let report = receipt::inspect(&log.0).unwrap();
+    assert!(report.uncertain.is_empty());
+    assert_eq!(report.unresolved, ["00000000-0000-4000-8000-000000000004"]);
+}
+
+#[test]
 fn broken_attempts_are_refused() {
     let good = records();
     let done = good
