@@ -51,6 +51,18 @@ On a write or flush failure, fail the batch and poison the writer. On restart, v
 
 The architect confirmed that the M2 gate is **<1 ms amortized time per durable call** at a stated concurrency, equivalent to **>1,000 durable calls/s**. Keep the existing M1 **≤10 ms durable p50** as the serial baseline. Each call's response depends on two durability acknowledgments, even when its records share flushes with other calls. Report end-to-end p50/p95/p99 alongside throughput. Record concurrency, batch size, sync timings, OS and filesystem. The end-to-end measure includes queueing and both durability acknowledgments.
 
+### Sync-failure checks on the v1 candidate
+
+On Debian Bookworm arm64 with Rust 1.89, a local test shim returned `EIO` from the selected receipt `fdatasync` call. The same single-call workload passed on PR #7 head `64932e0` and the encoded-budget follow-up `b425ef2`. [PR #7](https://github.com/rodriveracom/chaperone/pull/7)
+
+| Case | Dispatches seen by echo server | Client response | Wrapper exit | Records visible after exit |
+| --- | ---: | --- | ---: | ---: |
+| Control | 1 | Result | 0 | 2 |
+| Intent sync fails | 0 | None | 2 | 1 |
+| Result sync fails | 1 | None | 2 | 2 |
+
+Both faults produced an I/O diagnostic. These checks recorded which appends were readable after exit. Durability after power loss and restart reconciliation still require crash tests with the v2 writer.
+
 ### Repeatable baseline
 
 Run the harness against a release binary from the candidate commit. Choose a working directory on the filesystem you want to measure and label it in the report.
