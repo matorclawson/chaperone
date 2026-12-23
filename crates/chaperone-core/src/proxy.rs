@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::breaker::Breaker;
 use crate::card::Approval;
-use crate::policy::{Decision, Policy};
+use crate::policy::{Decision, Mode, Policy};
 use crate::receipt::{Event, ReceiptWriter};
 use crate::scrub;
 use crate::value::Json;
@@ -84,6 +84,7 @@ pub struct Gate<A> {
     server_pings: HashSet<String>,
     cards: u64,
     pass_media: bool,
+    group_commit: bool,
 }
 
 fn reply(id: &Json, body: (&str, Json)) -> Send {
@@ -214,6 +215,7 @@ impl<A: Approver> Gate<A> {
             server_pings: HashSet::new(),
             cards: 0,
             pass_media: false,
+            group_commit: false,
         }
     }
 
@@ -221,6 +223,32 @@ impl<A: Approver> Gate<A> {
     pub fn pass_media(mut self) -> Self {
         self.pass_media = true;
         self
+    }
+
+    /// Leaves receipts unsynced so that several messages can share one sync.
+    /// The caller then must call [`commit`](Self::commit) and get `Ok` before
+    /// sending anything the gate has returned since the last commit.
+    pub fn group_commit(mut self) -> Self {
+        self.group_commit = true;
+        self
+    }
+
+    pub fn commit(&mut self) -> Result<(), String> {
+        self.receipts.commit().map_err(|e| e.to_string())
+    }
+
+    /// Whether this client line would stop to ask a person, so that a caller
+    /// can release what it is holding first.
+    pub fn will_ask(&self, line: &str) -> bool {
+        let Some(message) = Json::parse(line) else {
+            return false;
+        };
+        message.get("method").and_then(Json::as_str) == Some("tools/call")
+            && message
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Json::as_str)
+                .is_some_and(|tool| self.policy.for_tool(tool).mode == Mode::Confirm)
     }
 
     /// Requests forwarded and not yet answered.
@@ -236,16 +264,23 @@ impl<A: Approver> Gate<A> {
         decision: Decision,
         took: Duration,
     ) -> Result<(), String> {
-        self.receipts
-            .append(&Event {
+        let append = if self.group_commit {
+            ReceiptWriter::append_deferred
+        } else {
+            ReceiptWriter::append
+        };
+        append(
+            &mut self.receipts,
+            &Event {
                 tool,
                 input: input.as_bytes(),
                 output: output.map(str::as_bytes),
                 decision,
                 duration_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
-            })
-            .map(drop)
-            .map_err(|e| e.to_string())
+            },
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
     }
 
     /// The unanswered requests, for the operator: tool calls by name, others
@@ -362,6 +397,9 @@ impl<A: Approver> Gate<A> {
 
         if decision == Decision::RequireConfirmation {
             if let Err(e) = self.record(tool, &input, None, decision, Duration::ZERO) {
+                return vec![tool_result(id, &e, true)];
+            }
+            if let Err(e) = self.commit() {
                 return vec![tool_result(id, &e, true)];
             }
             self.cards += 1;

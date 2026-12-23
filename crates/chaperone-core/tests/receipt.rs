@@ -79,6 +79,21 @@ fn tampering_is_detected_and_blocks_writing() {
 }
 
 #[test]
+fn deferred_receipts_are_uncommitted_until_one_commit() {
+    let log = Temp::new("deferred");
+    let mut w = ReceiptWriter::open(&log.0).unwrap();
+    for tool in ["a", "b", "c"] {
+        w.append_deferred(&event(tool)).unwrap();
+        assert!(w.uncommitted());
+    }
+    w.commit().unwrap();
+    assert!(!w.uncommitted());
+    w.append(&event("d")).unwrap();
+    assert!(!w.uncommitted());
+    assert_eq!(receipt::verify(&log.0).unwrap().count, 4);
+}
+
+#[test]
 fn second_writer_is_refused() {
     let log = Temp::new("lock");
     let _first = ReceiptWriter::open(&log.0).unwrap();

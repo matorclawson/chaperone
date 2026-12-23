@@ -1,4 +1,4 @@
-//! End to end, with a shell script standing in for an MCP server.
+//! End-to-end tests with local MCP server fixtures.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -234,4 +234,120 @@ fn queued_lines_are_delivered_or_the_exit_says_so() {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[test]
+fn many_waiting_calls_all_get_both_receipts() {
+    const CALLS: usize = 200;
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-group", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("chaperone.yaml");
+    let receipts = dir.join("receipts.jsonl");
+    let _ = std::fs::remove_file(&receipts);
+    std::fs::write(
+        &policy,
+        "version: 1\nlimits:\n  max_calls: 1000\ntools:\n  echo:\n    mode: allow-write\n",
+    )
+    .unwrap();
+    let server = r#"while IFS= read -r line; do id=${line#*'"id":'}; printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "${id%%,*}"; done"#;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["wrap-mcp", "--policy"])
+        .arg(&policy)
+        .arg("--receipts")
+        .arg(&receipts)
+        .args(["--", "/bin/sh", "-c", server])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input: String = (0..CALLS)
+        .map(|i| {
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"tools/call\",\"params\":{{\"name\":\"echo\",\"arguments\":{{\"n\":{i}}}}}}}\n"
+            )
+        })
+        .collect();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().lines().count(),
+        CALLS
+    );
+    assert_eq!(
+        chaperone_core::receipt::verify(&receipts).unwrap().count,
+        2 * CALLS as u64
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_batch_of_large_calls_drops_nothing() {
+    large_calls_all_arrive("large", &"a ".repeat(1024 * 1024));
+}
+
+/// Each two-byte `\\b` is forwarded as the six-byte `\\u0008`.
+#[test]
+fn a_batch_of_calls_that_grow_when_forwarded_drops_nothing() {
+    large_calls_all_arrive("grow", &"\\b".repeat(1024 * 1024));
+}
+
+fn large_calls_all_arrive(name: &str, filler: &str) {
+    const CALLS: usize = 24;
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("chaperone.yaml");
+    let receipts = dir.join("receipts.jsonl");
+    let _ = std::fs::remove_file(&receipts);
+    std::fs::write(
+        &policy,
+        "version: 1\nlimits:\n  max_calls: 1000\ntools:\n  echo:\n    mode: allow-write\n",
+    )
+    .unwrap();
+    // Wait before reading to build up backpressure, then drain the large lines
+    // promptly so the fixture tests queueing within the wrapper's EOF grace.
+    let server = r#"
+import json
+import sys
+import time
+
+time.sleep(1)
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {}}), flush=True)
+"#;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["wrap-mcp", "--policy"])
+        .arg(&policy)
+        .arg("--receipts")
+        .arg(&receipts)
+        .args(["--", "python3", "-I", "-c", server])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let filler = filler.to_string();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        (0..CALLS).try_for_each(|i| {
+            writeln!(
+                stdin,
+                "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"tools/call\",\"params\":{{\"name\":\"echo\",\"arguments\":{{\"n\":{i},\"text\":\"{filler}\"}}}}}}"
+            )
+        })
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("dropped"), "{stderr}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), CALLS);
+    assert!(!stdout.contains("isError"), "a call was refused");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
