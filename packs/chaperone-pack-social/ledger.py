@@ -1,9 +1,12 @@
 """One record for each idempotency key, so that a repeat cannot publish twice."""
 
 import argparse
+import contextlib
 from contextlib import closing
+import fcntl
 import hashlib
 import json
+import os
 import re
 import sqlite3
 
@@ -25,20 +28,8 @@ def connect(path):
     return db
 
 
-def claim(path, key, content):
-    """None if the caller may now send; otherwise the outcome to return instead."""
-    if not KEY.fullmatch(key):
-        return {"state": "failed", "reason": "bad_idempotency_key"}
-    with closing(connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT digest, result FROM posts WHERE key = ?", (key,)).fetchone()
-        if row is None:
-            db.execute("INSERT INTO posts VALUES (?, ?, NULL)", (key, content))
-            return None
-    if row[0] != content:
-        # Not `failed`: the post this key was first used for may be live.
-        return {"state": "unknown", "reason": "key_used_for_other_content"}
-    return json.loads(row[1]) if row[1] else {"state": "unknown", "reason": "no_result_recorded"}
+class Busy(Exception):
+    """Another process is sending or settling this key."""
 
 
 def status(path, key):
@@ -50,21 +41,61 @@ def status(path, key):
     return json.loads(row[0]) if row[0] else {"state": "unknown", "reason": "no_result_recorded"}
 
 
-def record(path, key, result):
-    """Keep a definite outcome. An unknown one is left as the claim."""
-    if result["state"] not in ("published", "failed"):
-        raise ValueError("only published or failed can be recorded")
-    with closing(connect(path)) as db, db:
-        done = db.execute("UPDATE posts SET result = ? WHERE key = ? AND result IS NULL",
-                          (json.dumps(result), key))
-        if done.rowcount != 1:
-            raise ValueError("no open claim for this key")
+class Post:
+    """One key, held by one process. Made by `own`."""
+
+    def __init__(self, path, key):
+        self.path, self.key = path, key
+
+    def claim(self, content):
+        """None if the caller may now send; otherwise the outcome to return instead."""
+        with closing(connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT digest, result FROM posts WHERE key = ?",
+                             (self.key,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO posts VALUES (?, ?, NULL)", (self.key, content))
+                return None
+        if row[0] != content:
+            # Not `failed`: the post this key was first used for may be live.
+            return {"state": "unknown", "reason": "key_used_for_other_content"}
+        return status(self.path, self.key)
+
+    def record(self, result):
+        """Keep a definite outcome. An unknown one is left as the claim."""
+        if result["state"] not in ("published", "failed"):
+            raise ValueError("only published or failed can be recorded")
+        with closing(connect(self.path)) as db, db:
+            done = db.execute("UPDATE posts SET result = ? WHERE key = ? AND result IS NULL",
+                              (json.dumps(result), self.key))
+            if done.rowcount != 1:
+                raise ValueError("no open claim for this key")
+
+    def release(self):
+        """Drop an open claim. Only for a request known never to have left."""
+        with closing(connect(self.path)) as db, db:
+            db.execute("DELETE FROM posts WHERE key = ? AND result IS NULL", (self.key,))
 
 
-def release(path, key):
-    """Drop an open claim. Only for a request known never to have left."""
-    with closing(connect(path)) as db, db:
-        db.execute("DELETE FROM posts WHERE key = ? AND result IS NULL", (key,))
+@contextlib.contextmanager
+def own(path, key):
+    """Hold a key from before the claim until its outcome is recorded.
+
+    The lock goes when the holder ends, however it ends, so a claim left by a
+    process that died can be settled and one still being sent cannot.
+    """
+    if not KEY.fullmatch(key):
+        raise ValueError("bad idempotency key")
+    name = hashlib.sha256(key.encode()).hexdigest()
+    locks = f"{path}.locks"
+    os.makedirs(locks, mode=0o700, exist_ok=True)
+    # The file stays: removing it would let two processes lock different files.
+    with open(os.path.join(locks, name), "a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy("the key is being sent or settled") from None
+        yield Post(path, key)
 
 
 def main(argv=None):
@@ -83,8 +114,9 @@ def main(argv=None):
     else:
         result["reason"] = "settled_by_operator"
     try:
-        record(args.db, args.key, result)
-    except (ValueError, sqlite3.Error) as error:
+        with own(args.db, args.key) as post:
+            post.record(result)
+    except (Busy, OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
 
 

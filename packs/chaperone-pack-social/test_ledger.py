@@ -1,4 +1,8 @@
+import contextlib
+import io
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,43 +16,71 @@ class Ledger(unittest.TestCase):
         self.db = Path(folder.name) / "publish.db"
         self.content = ledger.digest("x_post", {"text": "hi"}, [b"image"])
 
-    def test_an_unanswered_claim_is_unknown_until_settled(self):
-        self.assertIsNone(ledger.claim(self.db, "k1", self.content))
-        self.assertEqual(ledger.claim(self.db, "k1", self.content)["state"], "unknown")
+    def claim(self, content=None):
+        with ledger.own(self.db, "k1") as post:
+            return post.claim(content or self.content)
+
+    def settle(self):
         ledger.main(["--db", str(self.db), "settle", "k1", "published", "--remote-id", "9"])
-        self.assertEqual(ledger.claim(self.db, "k1", self.content),
-                         {"state": "published", "remote_id": "9"})
+
+    def test_an_unanswered_claim_is_unknown_until_settled(self):
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.claim()["state"], "unknown")
+        self.settle()
+        self.assertEqual(self.claim(), {"state": "published", "remote_id": "9"})
+
+    def test_a_key_being_sent_cannot_be_settled_or_taken(self):
+        with ledger.own(self.db, "k1") as post:
+            post.claim(self.content)
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.settle()
+            with self.assertRaises(ledger.Busy), ledger.own(self.db, "k1"):
+                pass
+            post.record({"state": "failed", "reason": "refused"})
+        self.assertEqual(self.claim()["reason"], "refused")
+
+    def test_the_claim_of_a_process_that_died_can_be_settled(self):
+        script = ("import os, sys, ledger\n"
+                  "with ledger.own(sys.argv[1], 'k1') as post:\n"
+                  "    post.claim(sys.argv[2])\n"
+                  "    os._exit(1)\n")
+        subprocess.run([sys.executable, "-B", "-c", script, str(self.db), self.content],
+                       cwd=Path(__file__).parent, check=False)
+        self.assertEqual(ledger.status(self.db, "k1")["state"], "unknown")
+        self.settle()
+        self.assertEqual(ledger.status(self.db, "k1")["state"], "published")
 
     def test_a_definite_outcome_is_returned_and_never_replaced(self):
-        ledger.claim(self.db, "k1", self.content)
-        ledger.record(self.db, "k1", {"state": "failed", "reason": "refused"})
-        self.assertEqual(ledger.claim(self.db, "k1", self.content)["reason"], "refused")
-        with self.assertRaises(ValueError):
-            ledger.record(self.db, "k1", {"state": "published"})
-        ledger.release(self.db, "k1")
-        self.assertIsNotNone(ledger.claim(self.db, "k1", self.content))
+        with ledger.own(self.db, "k1") as post:
+            post.claim(self.content)
+            post.record({"state": "failed", "reason": "refused"})
+            with self.assertRaises(ValueError):
+                post.record({"state": "published"})
+            post.release()
+        self.assertEqual(self.claim()["reason"], "refused")
 
     def test_a_key_stands_for_one_content(self):
-        ledger.claim(self.db, "k1", self.content)
+        self.claim()
         other = ledger.digest("x_post", {"text": "hi"}, [b"other image"])
-        self.assertEqual(ledger.claim(self.db, "k1", other)["reason"], "key_used_for_other_content")
+        self.assertEqual(self.claim(other), {"state": "unknown",
+                                             "reason": "key_used_for_other_content"})
+
+    def test_a_released_claim_can_be_sent_again(self):
+        with ledger.own(self.db, "k1") as post:
+            post.claim(self.content)
+            post.release()
+        self.assertIsNone(self.claim())
 
     def test_status_reads_without_claiming(self):
         self.assertEqual(ledger.status(self.db, "k1"), {"state": "not_started"})
-        self.assertIsNone(ledger.claim(self.db, "k1", self.content))
-        self.assertEqual(ledger.status(self.db, "k1")["state"], "unknown")
-        ledger.record(self.db, "k1", {"state": "failed", "reason": "refused"})
-        self.assertEqual(ledger.status(self.db, "k1")["state"], "failed")
-
-    def test_a_released_claim_can_be_sent_again(self):
-        ledger.claim(self.db, "k1", self.content)
-        ledger.release(self.db, "k1")
-        self.assertIsNone(ledger.claim(self.db, "k1", self.content))
+        self.assertIsNone(self.claim())
 
     def test_bad_keys_and_unknown_outcomes_are_not_stored(self):
-        self.assertEqual(ledger.claim(self.db, "a b", self.content)["state"], "failed")
-        with self.assertRaises(ValueError):
-            ledger.record(self.db, "k1", {"state": "unknown"})
+        with self.assertRaises(ValueError), ledger.own(self.db, "a b"):
+            pass
+        with ledger.own(self.db, "k1") as post:
+            with self.assertRaises(ValueError):
+                post.record({"state": "unknown"})
 
 
 if __name__ == "__main__":

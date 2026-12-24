@@ -61,7 +61,9 @@ A call with a used key and other contents is answered `unknown`
 `ledger.py` keeps the key, a digest of the fields and media contents, and the
 outcome, in the SQLite file the server is given. The key is committed before
 anything is sent. The same key with other contents is refused. An operator who
-has checked the network settles an unknown key:
+has checked the network settles an unknown key. A key is locked from before its
+claim until its outcome is recorded, so one still being sent cannot be settled or
+taken; the lock ends with the process that holds it:
 
 ```sh
 python3 ledger.py --db publish.db settle KEY published --remote-id ID
@@ -74,12 +76,32 @@ A v2 receipt holds the tool name, hashes, the attempt id and the outcome. It
 holds no remote id or URL, and `wrap-mcp` does not return the attempt id. Keep
 `remote_id` and `url` from the result.
 
+## Approval
+
+Every publishing tool is `confirm`: Chaperone asks on a terminal and denies when
+there is none. The pack ships no `allow-write` policy for publishing.
+
+**Scheduled publishing is not designed into the runtime yet, and must not be
+done by loosening the policy.** The Architect's ruling is that Chaperone itself
+verifies the operator's approval of the exact post before it runs. Proposed:
+
+- The operator signs a statement naming the idempotency key, the tool, the
+  account, the ledger's content digest (fields and media contents) and a
+  `not_before` and `not_after` time.
+- Chaperone checks the signature against a public key the operator configured,
+  rebuilds the digest from the call it is about to run, checks the time, and
+  only then treats the call as approved. Anything else is denied.
+- One approval runs one claim: the ledger's key is the single use.
+- The signing key must need the operator to be present. A key an agent on the
+  same machine can use approves nothing.
+- The receipt records that the call was approved this way, and by which
+  statement.
+
+This needs a change in Chaperone's core. A short-lived OpenPassword grant bound
+to the same digest is the other form the ruling allows.
+
 ## Open
 
-- **Approval.** `confirm` asks on a terminal, and denies when there is none. The
-  proposed default for every tool is `confirm`; unattended publishing needs the
-  operator to choose `allow-write`, and the gate cannot check an approval
-  recorded elsewhere.
 - **Instagram images** are fetched by Instagram from a public URL. Where to
   host them is not decided.
 - **Token renewal** for each network is not designed.
