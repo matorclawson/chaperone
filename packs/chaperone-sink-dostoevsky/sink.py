@@ -10,6 +10,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,8 +26,14 @@ class SinkError(Exception):
 
 def connect(url):
     """A connection that may carry the token: https, or http to this machine."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        raise SinkError("the url is not valid") from None
+    # The url is not repeated in errors: it may hold a password.
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise SinkError("the url takes a scheme, host, port and path only")
     try:
         local = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -38,7 +45,7 @@ def connect(url):
     else:
         raise SinkError("use https, or http to a loopback address: the token grants the whole store")
     prefix = parts.path.rstrip("/") + "/dostoevsky/client/v1/publish?"
-    return make(host, parts.port, timeout=TIMEOUT_SECONDS), prefix
+    return make(host, port, timeout=TIMEOUT_SECONDS), prefix
 
 
 def verified_lines(log, binary):
@@ -47,7 +54,11 @@ def verified_lines(log, binary):
     with tempfile.TemporaryDirectory() as folder:
         copy = os.path.join(folder, "receipts.jsonl")
         shutil.copyfile(log, copy)
-        done = subprocess.run([binary, "receipts", "verify", copy], capture_output=True)
+        # The verifier has no use for the token.
+        environment = {k: v for k, v in os.environ.items() if k != "DOSTOEVSKY_TOKEN"}
+        done = subprocess.run(
+            [binary, "receipts", "verify", copy], capture_output=True, env=environment
+        )
         if done.returncode != 0:
             raise SinkError("the log does not verify: " + done.stderr.decode("utf-8", "replace").strip())
         with open(copy, "rb") as file:
@@ -56,6 +67,9 @@ def verified_lines(log, binary):
 
 def ship(log, url, topic, token, binary="chaperone"):
     """Publish every receipt in order and return how many were acknowledged."""
+    # Checked here: the HTTP library's own error would print the value.
+    if not re.fullmatch(r"[!-~]{1,4096}", token):
+        raise SinkError("the token is empty or has characters a header cannot carry")
     lines = verified_lines(log, binary)
     if not lines:
         return 0

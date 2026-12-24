@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import sink
@@ -70,6 +71,25 @@ class Sink(unittest.TestCase):
             with self.assertRaisesRegex(sink.SinkError, str(status)):
                 sink.ship(LOG, self.url, "t", "token", BINARY)
             self.assertEqual(len(Gateway.seen), 1)
+
+    def test_a_bad_token_or_url_is_refused_without_being_repeated(self):
+        for token in ("", "secret\nvalue", "secret value", "secret\u00e9"):
+            with self.assertRaises(sink.SinkError) as raised:
+                sink.ship(LOG, self.url, "t", token, BINARY)
+            self.assertNotIn("secret", str(raised.exception))
+        for url in ("http://127.0.0.1:x", "http://u:secret@127.0.0.1", self.url + "?a=secret"):
+            with self.assertRaises(sink.SinkError) as raised:
+                sink.connect(url)
+            self.assertNotIn("secret", str(raised.exception))
+        self.assertEqual(Gateway.seen, [])
+
+    def test_the_verifier_is_not_given_the_token(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probe = pathlib.Path(folder) / "chaperone"
+            probe.write_text('#!/bin/sh\n[ -z "${DOSTOEVSKY_TOKEN+x}" ]\n')
+            probe.chmod(0o700)
+            with mock.patch.dict(os.environ, {"DOSTOEVSKY_TOKEN": "secret"}):
+                self.assertEqual(sink.ship(LOG, self.url, "t", "secret", str(probe)), 3)
 
     def test_the_token_is_not_sent_in_clear_off_this_machine(self):
         for url in ("http://example.com", "http://10.0.0.1:8787", "ftp://127.0.0.1"):
