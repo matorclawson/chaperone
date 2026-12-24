@@ -27,6 +27,8 @@ impl Dir {
             .args(extra)
             .args(["--", "/bin/sh", "-c", script])
             .current_dir(&self.0)
+            // The counts that runs share are kept under here.
+            .env("HOME", &self.0)
             .output()
             .unwrap()
     }
@@ -90,7 +92,8 @@ fn no_small_ceiling_loses_output_and_reports_success() {
         for max in 60..=160 {
             std::fs::write(
                 dir.0.join("chaperone.yaml"),
-                format!("version: 1\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: {max}\n"),
+                // The same command many times, so the caps are raised.
+                format!("version: 1\nlimits:\n  max_repeats: 1000\n  max_calls: 1000\ntools:\n  ok:\n    mode: allow-write\n    max_output_bytes: {max}\n"),
             )
             .unwrap();
             // A fresh log each time, so the loop breaker and the chain stay small.
@@ -191,4 +194,56 @@ fn truncation_keeps_the_two_streams_apart() {
     );
     assert!(stdout.len() < 500, "{}", stdout.len());
     assert!(String::from_utf8(out.stderr).unwrap().contains("oops\n"));
+}
+
+#[test]
+fn repeat_caps_carry_from_one_run_to_the_next() {
+    let dir = Dir::new("caps");
+    // The default cap is three identical calls a minute.
+    for _ in 0..3 {
+        assert!(dir.run("ok", &[], "echo same").status.success());
+    }
+    let out = dir.run("ok", &[], "echo same");
+    assert_eq!(out.status.code(), Some(126));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("too many calls"));
+    assert!(dir.run("ok", &[], "echo other").status.success());
+}
+
+#[test]
+fn a_run_that_cannot_be_counted_does_not_happen() {
+    let dir = Dir::new("damaged");
+    assert!(dir.run("ok", &[], "true").status.success());
+    fn find(dir: &std::path::Path) -> Option<PathBuf> {
+        std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            match e.path() {
+                p if p.is_dir() => find(&p),
+                p if name.starts_with("caps-") && !name.contains('.') => Some(p),
+                _ => None,
+            }
+        })
+    }
+    let counts = find(&dir.0).unwrap();
+    let good = std::fs::read_to_string(&counts).unwrap();
+    let fields: Vec<&str> = good.split_whitespace().collect();
+    let (at, tool, key) = (fields[0], fields[1], fields[2]);
+    for bad in [
+        String::new(),
+        "not a count\n".to_string(),
+        format!("{at} x {key}\n"),
+        format!("{at} {tool} x\n"),
+        format!("{at} {tool} {}\n", key.to_uppercase()),
+        format!("x {tool} {key}\n"),
+        good.trim_end().to_string(),
+        good[..good.len() - 2].to_string() + "\n",
+    ] {
+        std::fs::write(&counts, &bad).unwrap();
+        let out = dir.run("ok", &[], "touch ran");
+        assert_eq!(out.status.code(), Some(126), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("damaged"),
+            "{bad:?}"
+        );
+        assert!(!dir.0.join("ran").exists(), "{bad:?}");
+    }
 }

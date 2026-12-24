@@ -145,7 +145,8 @@ pub fn call(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     };
     let mut arguments = None;
     let mut timeout = None;
-    let mut options = Vec::new();
+    // One call to a process, so the caps have to be counted outside it.
+    let mut options = vec!["--share-caps".to_string()];
     let server = loop {
         match rest {
             ["--args", json, more @ ..] if arguments.is_none() => {

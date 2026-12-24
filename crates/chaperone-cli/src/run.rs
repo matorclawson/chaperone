@@ -15,7 +15,7 @@ use chaperone_core::receipt::ReceiptWriter;
 use chaperone_core::scrub::{self, TRUNCATION_MARKER};
 use chaperone_core::value::Json;
 
-use crate::wrap::{default_policy, default_receipts, Terminal};
+use crate::wrap::{default_policy, default_receipts, shared_caps, Terminal};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Most kept from each of the command's output streams.
@@ -245,6 +245,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         Some(path) => path,
         None => default_policy()?,
     };
+    let caps_file = shared_caps(&policy)?;
     let policy = Policy::load(&policy).map_err(|e| e.to_string())?;
     let receipts = match receipts {
         Some(path) => path,
@@ -253,7 +254,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
     let max_output = policy.for_tool(tool).max_output_bytes;
-    let mut gate = Gate::new(policy, writer, Terminal::default());
+    let mut gate = Gate::new(policy, writer, Terminal::default()).shared_caps(caps_file);
 
     let argv = Json::Array(command.iter().map(|a| Json::str(*a)).collect());
     let request = Json::object([
