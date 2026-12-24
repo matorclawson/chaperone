@@ -1,7 +1,8 @@
 # chaperone-pack-revolut
 
-A read-only Revolut Business connector pack. **Only the fixture contract exists
-so far; there is no connector code.** All data here is synthetic.
+A fixture-only Revolut Business importer. All data here is synthetic. The
+importer reads local JSON files and uses Python’s standard library, including
+SQLite. It makes no network requests.
 
 A consumer (first: OpenDynamics) imports `fixtures/page-1.json` to `page-3.json`
 and must end with `fixtures/expected.json`:
@@ -27,3 +28,25 @@ and must end with `fixtures/expected.json`:
 
 `make contracts` checks these files. Card vectors are in
 `contracts/chaperone-v1/fixtures/cards/`.
+
+## Run the fixture importer
+
+From this directory, choose a local SQLite path for one import stream:
+
+```sh
+python3 importer.py --db /tmp/revolut-fixtures.sqlite3 fixtures/page-{1,2,3}.json
+```
+
+The CLI prints the same transaction projection and totals as `expected.json`.
+Python callers can use `import_pages(database, pages)` to get the full latest
+transactions and the committed checkpoint. Optional object fields with null
+values are stored as absent, so equivalent observations have the same shape.
+
+Supply all pages for one import in a batch. The caller follows `next_to` to
+assemble a listing. The importer stores the latest `observed_at` as the
+checkpoint and commits it with the batch. It retains prior versions to detect
+conflicts even after a transaction has been updated. If validation or
+reconciliation fails, SQLite rolls back the entire batch and the checkpoint.
+Replay does not advance the checkpoint.
+
+`make verify` runs the importer tests as well as the contract fixtures.
