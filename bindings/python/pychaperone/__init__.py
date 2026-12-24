@@ -132,6 +132,7 @@ class _Gate:
                 # for the next call's, and could let it run.
                 if self._process is not None:
                     self._process.kill()
+                    self._process.wait()
                 if isinstance(error, OSError):
                     raise ChaperoneError(f"cannot run chaperone: {error}") from error
                 raise
@@ -175,7 +176,12 @@ def harden(
     """
 
     def decorate(function):
-        if inspect.iscoroutinefunction(function) or inspect.isgeneratorfunction(function):
+        unsupported = (
+            inspect.iscoroutinefunction,
+            inspect.isgeneratorfunction,
+            inspect.isasyncgenfunction,
+        )
+        if any(check(function) for check in unsupported):
             raise TypeError("harden does not handle async or generator functions")
         name = tool if tool is not None else function.__name__
         signature = inspect.signature(function)

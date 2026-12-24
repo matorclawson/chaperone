@@ -85,6 +85,20 @@ class Bindings(unittest.TestCase):
             self.assertNotIn("hunter2", log.read_text())
             self.assertGreater(pychaperone.verify_receipts(log).count, 0)
 
+    def test_harden_refuses_what_it_cannot_run(self):
+        async def coroutine():
+            pass
+
+        def generator():
+            yield
+
+        async def async_generator():
+            yield
+
+        for function in (coroutine, generator, async_generator):
+            with self.assertRaises(TypeError):
+                pychaperone.harden()(function)
+
     def test_missing_binary_raises(self):
         with self.assertRaises(pychaperone.ChaperoneError):
             pychaperone.scrub("password=hunter2", binary="/nonexistent")
