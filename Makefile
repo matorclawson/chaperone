@@ -1,6 +1,6 @@
-.PHONY: verify fmt-check lint test contracts revolut-importer no-deps bindings bindings-elsewhere
+.PHONY: social verify fmt-check lint test contracts revolut-importer no-deps bindings bindings-elsewhere
 
-verify: fmt-check lint test contracts revolut-importer no-deps bindings bindings-elsewhere
+verify: fmt-check lint test contracts revolut-importer social no-deps bindings bindings-elsewhere
 
 fmt-check:
 	cargo fmt --all --check
@@ -19,6 +19,9 @@ contracts:
 
 revolut-importer:
 	python3 -B -m unittest discover -s packs/chaperone-pack-revolut
+
+social:
+	python3 -B -m unittest discover -s packs/chaperone-pack-social
 
 # The only packages in the lockfile are the three workspace crates.
 no-deps:

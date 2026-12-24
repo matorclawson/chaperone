@@ -1,0 +1,71 @@
+# chaperone-pack-social (proposed)
+
+The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
+ledger that makes a repeated call safe. **No network operation exists yet:**
+there is no server, and nothing here can publish.
+
+## Call
+
+An MCP server over stdio, run as
+`chaperone wrap-mcp --receipts-v2 --policy chaperone.yaml -- ...`.
+
+| Tool | Fields, besides `account` and `idempotency_key` |
+| --- | --- |
+| `youtube_upload` | `video`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
+| `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
+| `youtube_thumbnail` | `video_id`, `image` |
+| `linkedin_post` | `text`, `media`?, `title`? |
+| `instagram_publish` | `kind` (`reel`, `image`, `carousel`), `caption`, `media` |
+| `x_post` | `text`, `media`?, `reply_to`? (for threads) |
+
+- `account` is a configured name, never a token or a network id.
+- Media are paths under `CHAPERONE_MEDIA_ROOT` on the same machine. `media` is a
+  list of paths.
+- `idempotency_key`: 1 to 128 of `A-Za-z0-9_.:-`, one for each post, target and
+  revision. Store it before the first call.
+- Scheduling stays with the caller.
+
+## Outcome
+
+The result's text is one JSON object:
+
+| `state` | Also | Meaning |
+| --- | --- | --- |
+| `published` | `remote_id`, `url`? | The network confirmed it. |
+| `failed` | `reason` | The network refused it. Use a new key to try again. |
+| `unknown` | `reason` | It may be live. Check the network before anything else. |
+
+**Anything else is `unknown`**: no reply, a closed pipe, or a reply that is not
+this JSON, such as a refusal by the gate. Calling again with the same key is
+safe in every case: it returns what the ledger holds, or runs the call if it
+never started. A new key for an `unknown` post can publish it twice.
+
+## Ledger
+
+`ledger.py` keeps the key, a digest of the fields and media contents, and the
+outcome, in the SQLite file the server is given. The key is committed before
+anything is sent. The same key with other contents is refused. An operator who
+has checked the network settles an unknown key:
+
+```sh
+python3 ledger.py --db publish.db settle KEY published --remote-id ID
+python3 ledger.py --db publish.db settle KEY failed
+```
+
+## Receipts
+
+A v2 receipt holds the tool name, hashes, the attempt id and the outcome. It
+holds no remote id or URL, and `wrap-mcp` does not return the attempt id. Keep
+`remote_id` and `url` from the result.
+
+## Open
+
+- **Approval.** `confirm` asks on a terminal, and denies when there is none. The
+  proposed default for every tool is `confirm`; unattended publishing needs the
+  operator to choose `allow-write`, and the gate cannot check an approval
+  recorded elsewhere.
+- **Instagram images** are fetched by Instagram from a public URL. Where to
+  host them is not decided.
+- **Token renewal** for each network is not designed.
+- **Redaction** removes an Instagram permalink from a result, as it looks like a
+  secret. Until that changes, use `remote_id`.
