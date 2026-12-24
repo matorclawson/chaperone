@@ -339,13 +339,28 @@ fn url_parts(s: &str, hosts: &UrlHosts) -> Vec<(usize, usize)> {
         }
         let mark = run_end(b, host_end, |c| c != b'?' && url(c));
         if path && b.get(host_end) == Some(&b'/') {
-            out.push((from - 2, mark));
+            out.push((from - 2, path_end(s, host_end, url)));
         }
         if query && b.get(mark) == Some(&b'?') {
             out.push((mark + 1, run_end(b, mark + 1, url)));
         }
     }
     out
+}
+
+/// Where the path starting at `from` ends. A path may also hold `;`, `,` and a
+/// few marks that a signed query is not read through. A second URL joined on by
+/// `;` or `,` is not part of it.
+fn path_end(s: &str, from: usize, url: impl Fn(u8) -> bool) -> usize {
+    let b = s.as_bytes();
+    let end = run_end(b, from, |c| c != b'?' && (url(c) || b";,@!$*".contains(&c)));
+    s[from..end]
+        .match_indices([';', ','])
+        .find(|&(i, _)| {
+            let next = &s[from + i + 1..end];
+            next.starts_with("http://") || next.starts_with("https://")
+        })
+        .map_or(end, |(i, _)| from + i)
 }
 
 /// Replaces every detected secret with `[REDACTED:<kind>]`.

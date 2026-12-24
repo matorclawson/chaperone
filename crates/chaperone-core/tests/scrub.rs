@@ -192,3 +192,28 @@ fn a_listed_host_keeps_only_its_random_looking_path() {
         assert!(out.contains("[REDACTED:"), "{out}");
     }
 }
+
+#[test]
+fn a_listed_path_runs_through_semicolons_and_commas() {
+    let hosts = UrlHosts {
+        signed_query: Vec::new(),
+        path: vec!["example.com".to_string()],
+    };
+    let random = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAcFiLoRu";
+    for mark in [";", ",", "@", "!", "$", "*"] {
+        let link = format!("https://example.com/a{mark}{random}");
+        assert_eq!(redact_allowing(&link, &hosts), link);
+    }
+    for text in [
+        // Another host's URL joined on is not this path.
+        format!("https://example.com/a,https://evil.example/{random}"),
+        format!("https://example.com/a;http://evil.example/{random}"),
+        // What closes a link or a sentence's quote still ends it.
+        format!("(https://example.com/a){random}"),
+        format!("\"https://example.com/a\"{random}"),
+        format!("https://example.com/a,b?k={random}"),
+    ] {
+        let out = redact_allowing(&text, &hosts);
+        assert!(out.contains("[REDACTED:"), "{out}");
+    }
+}
