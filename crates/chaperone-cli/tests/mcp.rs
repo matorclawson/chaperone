@@ -111,6 +111,24 @@ fn a_compiled_server_is_listed_and_called_through_the_gate() {
 }
 
 #[test]
+fn a_failed_compile_leaves_nothing_of_its_own_behind() {
+    let dir = scratch("mcp-half");
+    let out = dir.join("it's out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("SKILL.md"), "mine").unwrap();
+    assert!(!compile(&dir, "x").status.success());
+    assert!(!out.join("mcp").exists());
+    assert_eq!(
+        std::fs::read_to_string(out.join("SKILL.md")).unwrap(),
+        "mine"
+    );
+    std::fs::remove_file(out.join("SKILL.md")).unwrap();
+    let again = compile(&dir, "x");
+    assert!(again.status.success(), "{}", said(&again).1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_secret_in_the_server_command_is_not_written_down() {
     let dir = scratch("mcp-secret");
     let out = compile(&dir, "--token=abc123");

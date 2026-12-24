@@ -403,12 +403,13 @@ pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
 
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    create(
-        &out.join("mcp"),
-        &script(utf8(&exe)?, policy, server),
-        0o700,
-    )?;
-    create(&out.join("SKILL.md"), &skill(&name, &tools), 0o600)?;
+    let command = out.join("mcp");
+    create(&command, &script(utf8(&exe)?, policy, server), 0o700)?;
+    if let Err(why) = create(&out.join("SKILL.md"), &skill(&name, &tools), 0o600) {
+        // Ours, just made: both files or neither.
+        let _ = std::fs::remove_file(&command);
+        return Err(why);
+    }
     println!("wrote mcp and SKILL.md in {}", out.display());
     Ok(())
 }
