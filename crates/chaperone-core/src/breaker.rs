@@ -4,7 +4,7 @@
 //! file that one-call processes share.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -70,23 +70,34 @@ pub fn admit_shared(file: &Path, tool: &str, key: &str, caps: Caps) -> io::Resul
         .truncate(false)
         .open(sibling(".lock"))?;
     let deadline = Instant::now() + LOCK_WAIT;
-    while lock.try_lock().is_err() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("another process holds the lock"));
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                return Err(io::Error::other("another process holds the lock"));
+            }
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
         }
-        thread::sleep(Duration::from_millis(10));
     }
+    let damaged = || io::Error::other("the counts file is damaged");
     let mut text = String::new();
     match File::open(file) {
         Ok(f) => {
             f.take(MAX_FILE + 1).read_to_string(&mut text)?;
+            if text.len() as u64 > MAX_FILE {
+                return Err(io::Error::other("the counts file is too large"));
+            }
+            // It is only ever replaced by whole lines, at least one.
+            if !text.ends_with('\n') {
+                return Err(damaged());
+            }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    if text.len() as u64 > MAX_FILE {
-        return Err(io::Error::other("the counts file is too large"));
-    }
+    let digest =
+        |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -98,11 +109,13 @@ pub fn admit_shared(file: &Path, tool: &str, key: &str, caps: Caps) -> io::Resul
         let (Some(at), Some(t), Some(k), None) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
-            return Err(io::Error::other("the counts file is damaged"));
+            return Err(damaged());
         };
-        let at: u128 = at
-            .parse()
-            .map_err(|_| io::Error::other("the counts file is damaged"))?;
+        // A record that cannot be read in full might be this very call.
+        if !digest(t) || !digest(k) {
+            return Err(damaged());
+        }
+        let at: u128 = at.parse().map_err(|_| damaged())?;
         if now.saturating_sub(at) >= caps.window.as_millis() {
             continue;
         }

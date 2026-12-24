@@ -223,9 +223,27 @@ fn a_run_that_cannot_be_counted_does_not_happen() {
             }
         })
     }
-    std::fs::write(find(&dir.0).unwrap(), "not a count\n").unwrap();
-    let out = dir.run("ok", &[], "touch ran");
-    assert_eq!(out.status.code(), Some(126));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("damaged"));
-    assert!(!dir.0.join("ran").exists());
+    let counts = find(&dir.0).unwrap();
+    let good = std::fs::read_to_string(&counts).unwrap();
+    let fields: Vec<&str> = good.split_whitespace().collect();
+    let (at, tool, key) = (fields[0], fields[1], fields[2]);
+    for bad in [
+        String::new(),
+        "not a count\n".to_string(),
+        format!("{at} x {key}\n"),
+        format!("{at} {tool} x\n"),
+        format!("{at} {tool} {}\n", key.to_uppercase()),
+        format!("x {tool} {key}\n"),
+        good.trim_end().to_string(),
+        good[..good.len() - 2].to_string() + "\n",
+    ] {
+        std::fs::write(&counts, &bad).unwrap();
+        let out = dir.run("ok", &[], "touch ran");
+        assert_eq!(out.status.code(), Some(126), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("damaged"),
+            "{bad:?}"
+        );
+        assert!(!dir.0.join("ran").exists(), "{bad:?}");
+    }
 }
