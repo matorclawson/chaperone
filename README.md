@@ -75,7 +75,9 @@ reads the default policy under the caller's `HOME`
 
 - This routes calls; it is not a sandbox. Running a script directly, or
   following the original `SKILL.md`, skips the gate.
-- The scripts are run where they are, so a later change to one takes effect.
+- A script runs in the caller's working directory, not in the skill's folder. It
+  must find its own files from its path, such as with `dirname "$0"`.
+- The scripts are not copied, so a later change to one takes effect.
   Run `wrap-skill` again after adding or renaming one.
 - There is no check of single arguments and no memory ceiling. The limits of
   `chaperone run` apply: no standard input, and a timeout ends the script but
