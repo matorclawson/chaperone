@@ -15,7 +15,10 @@ An MCP server for the media providers of the DuckTyper studios, to run behind
 | `nanobanana_image` | `prompt`, `image`?, `model`? |
 
 `out`, `audio` and `image` are paths relative to `CHAPERONE_MEDIA_ROOT`, with
-no links, hidden names or `..`. An output must not exist yet. The result is the output's size and SHA-256, with the
+no links (symbolic or hard), hidden names or `..`. An output must not exist yet.
+This assumes that only you can rename or move the folders under the root and
+those holding it: a folder moved out while a call has it open takes that call's
+files with it. The result is the output's size and SHA-256, with the
 input's SHA-256 where there is one; `speechmatics_align` writes the json-v2
 transcript to `out`.
 
@@ -28,7 +31,7 @@ chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
 ```
 
 Name only the providers the job needs; with none, all five keys are required.
-Use `chaperone call` only once it can write v2 receipts.
+`chaperone call` takes `--receipts-v2` too.
 
 ### Keys
 

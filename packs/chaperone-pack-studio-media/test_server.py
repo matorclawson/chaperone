@@ -133,6 +133,16 @@ class Media(Root):
         self.assertEqual(self.sent, [])
         self.assertEqual((self.root / "taken.svg").read_bytes(), b"keep")
 
+    def test_a_hard_linked_input_is_refused(self):
+        outside = self.root.parent / "secret.png"
+        outside.write_bytes(b"secret")
+        os.link(outside, self.root / "hard.png")
+        self.providers()
+        failed, text = self.tool("recraft_vectorize", image="hard.png", out="o.svg")
+        self.assertTrue(failed)
+        self.assertIn("hard links", text)
+        self.assertEqual(self.sent, [])
+
     def test_a_failed_call_leaves_no_file(self):
         self.providers(server.Refused("HTTP 401"), ValueError(KEY))
         for _ in range(2):

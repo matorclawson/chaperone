@@ -150,8 +150,12 @@ def read_input(name, suffixes):
             # Not blocking, so that a pipe cannot hold the server.
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(leaf, flags, dir_fd=folder), "rb") as file:
-                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                found = os.fstat(file.fileno())
+                if not stat.S_ISREG(found.st_mode):
                     raise Refused("the input is not a file")
+                # A second name may belong to a file outside the root.
+                if found.st_nlink != 1:
+                    raise Refused("the input has more than one name; hard links are refused")
                 data = file.read(MAX_INPUT + 1)
         except OSError:
             raise Refused("cannot read the input file; links are refused") from None
