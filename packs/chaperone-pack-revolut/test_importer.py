@@ -1,5 +1,6 @@
 from contextlib import closing
 from copy import deepcopy
+from decimal import Overflow, localcontext
 from itertools import permutations
 import json
 from pathlib import Path
@@ -40,6 +41,13 @@ class RevolutImportTests(unittest.TestCase):
                 snapshot = stored(db)
                 self.assertEqual(import_pages(db, reversed(order)), initial)
                 self.assertEqual(stored(db), snapshot)
+
+    def test_totals_ignore_the_callers_decimal_context(self):
+        result = import_pages(self.db, self.pages)
+        with localcontext() as ctx:
+            ctx.prec, ctx.Emax, ctx.Emin, ctx.clamp = 1, 1, -1, 1
+            ctx.traps[Overflow] = False
+            self.assertEqual(result.summary(), load("expected"))
 
     def test_conflict_rolls_back_even_against_a_superseded_version(self):
         original = import_pages(self.db, self.pages)

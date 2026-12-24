@@ -3,7 +3,10 @@
 import argparse
 from collections import defaultdict
 from contextlib import closing
-from decimal import Decimal, localcontext
+from decimal import (
+    MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, Inexact, InvalidOperation,
+    Overflow, localcontext,
+)
 import json
 from pathlib import Path
 import sqlite3
@@ -52,8 +55,13 @@ class ImportResult(NamedTuple):
                 + max(len(fraction) for _, _, fraction in widths)
                 + len(str(len(values)))
             )
-            with localcontext() as ctx:
-                ctx.prec = precision
+            # Nothing from the caller's context: its limits or traps could
+            # turn a total into Infinity or a rounded value.
+            exact = Context(
+                prec=precision, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX,
+                capitals=1, clamp=0, flags=[], traps=[Inexact, InvalidOperation, Overflow],
+            )
+            with localcontext(exact):
                 totals[currency] = format(sum(map(Decimal, values), Decimal(0)), "f")
         return {
             "transactions": [
