@@ -1,8 +1,8 @@
 # chaperone-pack-social (proposed)
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. **Only `youtube_upload` and
-`publish_status` exist.** The upload has run against a faked network only:
+ledger that makes a repeated call safe. **Only `youtube_upload`,
+`publish_status` and `publish_close` exist.** The upload has run against a faked network only:
 nothing has been published with it.
 
 ## Run
@@ -81,6 +81,13 @@ call was claimed and has no result, or is still running) or `not_started`
 refusal by the gate, ask it: `not_started` means nothing was sent, once no call
 with that key is still waiting. If `publish_status` is refused too, the state
 stays `unknown`.
+
+`publish_close` also takes only `idempotency_key`. If nothing is held, it
+records `failed` (`closed`) so that no later call with the key can publish;
+otherwise it changes nothing and answers what is held, or `unknown` while the
+key is in use. Use it to give up an attempt, such as one the gate always
+refuses. It publishes nothing and needs no approval, so anyone who can call the
+server can close a key that has not been used.
 
 A `failed` recorded for a key is final: that key never later reads `published`.
 A call with a used key and other contents is answered `unknown`

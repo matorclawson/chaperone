@@ -281,11 +281,26 @@ def youtube_upload(args):
         return {"state": "unknown", "reason": "key_in_use"}
 
 
-def publish_status(args):
+def only_key(args):
     if (not isinstance(args, dict) or set(args) != {"idempotency_key"}
-            or not isinstance(args["idempotency_key"], str)):
-        raise NotSent("publish_status takes idempotency_key")
-    return ledger.status(database(), args["idempotency_key"])
+            or not isinstance(args["idempotency_key"], str)
+            or not ledger.KEY.fullmatch(args["idempotency_key"])):
+        raise NotSent("this tool takes idempotency_key")
+    return args["idempotency_key"]
+
+
+def publish_status(args):
+    key = only_key(args)
+    return ledger.status(database(), key)
+
+
+def publish_close(args):
+    key = only_key(args)
+    try:
+        with ledger.own(database(), key) as post:
+            return post.close()
+    except ledger.Busy:
+        return {"state": "unknown", "reason": "key_in_use"}
 
 
 TOOLS = {
@@ -293,6 +308,8 @@ TOOLS = {
                        [n for n in UPLOAD_FIELDS if n not in OPTIONAL]),
     "publish_status": (publish_status, "What the ledger holds for a key.",
                        {"idempotency_key": TEXT}, ["idempotency_key"]),
+    "publish_close": (publish_close, "Give up a key so that it can never publish.",
+                      {"idempotency_key": TEXT}, ["idempotency_key"]),
 }
 
 
@@ -304,7 +321,8 @@ def call(name, args):
         result = TOOLS[name][0](args)
     except NotSent as error:
         return {"state": "not_started", "reason": str(error)}, True
-    return result, name != "publish_status" and result["state"] != "published"
+    # For the other two, any state read from the ledger is an answer.
+    return result, name == "youtube_upload" and result["state"] != "published"
 
 
 def respond(message):

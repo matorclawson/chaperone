@@ -65,9 +65,17 @@ class Post:
             if row is None:
                 db.execute("INSERT INTO posts VALUES (?, ?, NULL)", (self.key, content))
                 return None
-        if row[0] != content:
+        # A closed key has no contents to compare.
+        if row[0] and row[0] != content:
             # Not `failed`: the post this key was first used for may be live.
             return {"state": "unknown", "reason": "key_used_for_other_content"}
+        return status(self.path, self.key)
+
+    def close(self):
+        """Give up a key that was never claimed; otherwise say what is held."""
+        closed = json.dumps({"state": "failed", "reason": "closed"})
+        with closing(connect(self.path)) as db, db:
+            db.execute("INSERT OR IGNORE INTO posts VALUES (?, '', ?)", (self.key, closed))
         return status(self.path, self.key)
 
     def record(self, result):

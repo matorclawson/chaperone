@@ -111,6 +111,30 @@ class Upload(Root):
         self.assertLess(len(self.received), len(VIDEO))
         self.assertEqual(self.state(), "unknown")
 
+    def close(self):
+        return server.call("publish_close", {"idempotency_key": self.args["idempotency_key"]})
+
+    def test_a_closed_key_never_publishes(self):
+        self.network()
+        closed = {"state": "failed", "reason": "closed"}
+        self.assertEqual(self.close(), (closed, False))
+        self.assertEqual(self.upload(), closed)
+        self.assertEqual(self.upload(title="Other"), closed)
+        self.assertEqual(self.sent, [])
+
+    def test_closing_a_used_or_busy_key_changes_nothing(self):
+        self.network()
+        with ledger.own(os.environ["CHAPERONE_SOCIAL_LEDGER"], self.args["idempotency_key"]):
+            self.assertEqual(self.close()[0], {"state": "unknown", "reason": "key_in_use"})
+        self.assertEqual(self.state(), "not_started")
+        published = self.upload()
+        self.assertEqual(self.close()[0], published)
+        self.args["idempotency_key"] = "lost"
+        self.network(put=TimeoutError())
+        with self.assertRaises(server.Uncertain):
+            self.upload()
+        self.assertEqual(self.close()[0]["state"], "unknown")
+
     def test_a_refusal_is_final(self):
         self.network(put=http(403))
         self.assertEqual(self.upload(), {"state": "failed", "reason": "http_403"})
@@ -190,6 +214,7 @@ class Gated(Root):
             for number, name, arguments in (
                 (1, "youtube_upload", self.args),
                 (2, "publish_status", {"idempotency_key": self.args["idempotency_key"]}),
+                (3, "publish_close", {"idempotency_key": self.args["idempotency_key"]}),
             )
         ]
         proxy = subprocess.Popen(
@@ -211,6 +236,9 @@ class Gated(Root):
         self.assertTrue("error" in answers[0] or answers[0]["result"]["isError"])
         status = json.loads(answers[1]["result"]["content"][0]["text"])
         self.assertEqual(status, {"state": "not_started"})
+        # Closing needs no approval, so it works where publishing is denied.
+        closed = json.loads(answers[2]["result"]["content"][0]["text"])
+        self.assertEqual(closed, {"state": "failed", "reason": "closed"})
 
 
 if __name__ == "__main__":

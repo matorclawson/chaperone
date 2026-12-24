@@ -10,6 +10,9 @@ limits:
 tools:
   youtube_upload:
     mode: confirm
+  # Publishes nothing: it can only stop an unused key from ever publishing.
+  publish_close:
+    mode: allow-write
   publish_status:
     mode: read-only
     effect: read
