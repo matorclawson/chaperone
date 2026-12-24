@@ -33,6 +33,26 @@ cargo run -p chaperone-cli -- policy check examples/chaperone.yaml
 echo 'password=hunter2' | cargo run -p chaperone-cli -- scrub
 ```
 
+## A server as a command
+
+```sh
+chaperone mcp-to-cli --out ./mail --policy chaperone.yaml -- npx some-mcp-server
+./mail/mcp send_email '{"to": "a@example.com"}'
+```
+
+This writes a small script and a `SKILL.md` with one line for each tool, so an
+agent need not load every schema. Each call starts the server, goes through
+`wrap-mcp` and ends it, so the policy, approval, redaction and receipts are the
+proxy's. Know these:
+
+- The repeat and rate caps do **not** carry from one call to the next.
+- Tool descriptions come from the server. They are cut to one short line of
+  ASCII and marked as the server's words, which lowers but does not remove the
+  chance that an agent obeys them. Read the `SKILL.md` before using it.
+- The server command is written into the script, so use absolute paths, and
+  give secrets some other way.
+- Arguments are checked by the server, not by the script.
+
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
