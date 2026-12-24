@@ -13,4 +13,18 @@ Both offer `scrub`, `check_policy` / `checkPolicy` and `verify_receipts` /
 `CHAPERONE_BIN` environment variable, then `PATH`. Any failure raises; `scrub`
 never hands back the unscrubbed text.
 
-Not here yet: the `harden` decorator (Milestone 2). Neither package is published.
+`pychaperone` also has `harden`, which puts a function behind the policy gate:
+
+```python
+@pychaperone.harden(policy="chaperone.yaml")
+def send_email(to, subject, body): ...
+```
+
+The policy names it `send_email`. A call that is not allowed raises `Refused`
+without running; an exception from the function becomes `ToolError` with its
+message redacted. Arguments, defaults included, and return values must be JSON
+values, so a tuple comes back as a list. An interrupted call is recorded as a
+tool error, though it may have taken effect. Redacting by field name can change a value's type. Async
+and generator functions are refused. Approval prompts need a terminal.
+
+Not here yet: `harden` in `chaperone.js`. Neither package is published.
