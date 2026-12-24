@@ -18,6 +18,7 @@ const MAX_LINE: u64 = 16 * 1024 * 1024;
 pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     let mut policy = None;
     let mut receipts = None;
+    let mut v2 = false;
     let mut rest = args;
     loop {
         match rest {
@@ -27,6 +28,10 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--receipts-v2", more @ ..] if !v2 => {
+                v2 = true;
                 rest = more;
             }
             [] => break,
@@ -44,10 +49,23 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         Some(path) => path,
         None => default_receipts()?,
     };
-    let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
+    let writer = if v2 {
+        ReceiptWriter::open_v2(&receipts)
+    } else {
+        ReceiptWriter::open(&receipts)
+    };
+    let writer = writer.map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
     let mut gate = Gate::new(policy, writer, Terminal::default()).shared_caps(caps_file);
 
+    let served = serve(&mut gate);
+    // No answer can reach a call still waiting now.
+    let abandoned = gate.abandon();
+    served.and(abandoned)
+}
+
+/// Answers the host until it closes its end.
+fn serve(gate: &mut Gate<Terminal>) -> Result<(), String> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let mut line = Vec::new();

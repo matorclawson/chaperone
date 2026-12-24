@@ -54,13 +54,16 @@ struct Ran {
     stdout: String,
     stderr: String,
     code: u8,
+    /// Set when this is not a result of the command: whether it had started.
+    no_result: Option<bool>,
 }
 
 fn execute(command: &[&str], timeout: Duration) -> Ran {
-    let failed = |stderr: String, code| Ran {
+    let failed = |stderr: String, code, started| Ran {
         stdout: String::new(),
         stderr,
         code,
+        no_result: Some(started),
     };
     let child = Command::new(command[0])
         .args(&command[1..])
@@ -70,10 +73,10 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(e) => return failed(format!("cannot start {}: {e}\n", command[0]), 127),
+        Err(e) => return failed(format!("cannot start {}: {e}\n", command[0]), 127, false),
     };
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-        return failed("command pipes are missing\n".into(), 127);
+        return failed("command pipes are missing\n".into(), 127, true);
     };
     let (out, err) = (capture(out), capture(err));
     let deadline = Instant::now() + timeout;
@@ -94,6 +97,7 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
         return failed(
             format!("timed out after {}s\n", timeout.as_secs()),
             TIMED_OUT,
+            true,
         );
     };
     Ran {
@@ -104,6 +108,8 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
             .code()
             .and_then(|c| u8::try_from(c).ok())
             .unwrap_or(1),
+        // Ended by a signal: how far it got is unknown.
+        no_result: status.code().is_none().then_some(true),
     }
 }
 
@@ -212,6 +218,7 @@ fn show(to: &mut impl Write, content: &str) -> Result<(), String> {
 pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     let mut policy = None;
     let mut receipts = None;
+    let mut v2 = false;
     let mut tool = None;
     let mut timeout = None;
     let mut rest = args;
@@ -223,6 +230,10 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--receipts-v2", more @ ..] if !v2 => {
+                v2 = true;
                 rest = more;
             }
             ["--tool", name, more @ ..] if tool.is_none() => {
@@ -251,7 +262,12 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         Some(path) => path,
         None => default_receipts()?,
     };
-    let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
+    let writer = if v2 {
+        ReceiptWriter::open_v2(&receipts)
+    } else {
+        ReceiptWriter::open(&receipts)
+    };
+    let writer = writer.map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
     let max_output = policy.for_tool(tool).max_output_bytes;
     let mut gate = Gate::new(policy, writer, Terminal::default()).shared_caps(caps_file);
@@ -278,6 +294,9 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         let ran = execute(command, timeout.unwrap_or(DEFAULT_TIMEOUT));
         let (body, kept) = fitted(&ran, max_output);
         survived = kept;
+        if let Some(started) = ran.no_result {
+            gate.no_result(started);
+        }
         let response = Json::object([
             ("jsonrpc", Json::str("2.0")),
             ("id", Json::Number("1".into())),
