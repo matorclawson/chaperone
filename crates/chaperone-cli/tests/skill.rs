@@ -184,3 +184,35 @@ fn a_name_that_reads_as_another_type_stays_a_string() {
     let guide = fs::read_to_string(dir.0.join("out/SKILL.md")).unwrap();
     assert!(guide.starts_with("---\nname: \"null\"\n"), "{guide}");
 }
+
+#[test]
+fn v2_receipts_are_written_when_the_command_asks_for_them() {
+    let dir = Dir::new("v2");
+    dir.script("say.sh", "true", 0o755);
+    let made = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args([
+            "wrap-skill",
+            "it's a skill",
+            "--name",
+            "mail",
+            "--receipts-v2",
+        ])
+        .args(["--policy", "chaperone.yaml", "--out", "out"])
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let out = dir.call(&["say.sh"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("receipts in"));
+    let logs = dir.0.join(if cfg!(target_os = "macos") {
+        "Library/Logs/ac.zeo/chaperone"
+    } else {
+        ".local/state/chaperone"
+    });
+    let written: String = fs::read_dir(logs)
+        .unwrap()
+        .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+        .collect();
+    assert!(written.contains("side-effect-receipt/v2"), "{written}");
+}

@@ -158,6 +158,10 @@ pub fn call(args: &[&str], usage: &str) -> Result<ExitCode, String> {
                 options.extend([flag.to_string(), path.to_string()]);
                 rest = more;
             }
+            ["--receipts-v2", more @ ..] => {
+                options.push("--receipts-v2".to_string());
+                rest = more;
+            }
             ["--timeout", seconds, more @ ..] if timeout.is_none() => {
                 let seconds = seconds.parse().ok().filter(|s| (1..=86_400).contains(s));
                 timeout = Some(Duration::from_secs(seconds.ok_or(usage)?));
@@ -287,10 +291,13 @@ pub(crate) fn utf8(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))
 }
 
-fn script(exe: &str, policy: Option<&str>, server: &[&str]) -> String {
+fn script(exe: &str, policy: Option<&str>, v2: bool, server: &[&str]) -> String {
     let mut command = format!("exec {} call \"$1\" --args \"$args\"", quoted(exe));
     if let Some(policy) = policy {
         command.push_str(&format!(" --policy {}", quoted(policy)));
+    }
+    if v2 {
+        command.push_str(" --receipts-v2");
     }
     command.push_str(" --");
     for word in server {
@@ -322,11 +329,17 @@ pub(crate) fn create(path: &Path, content: &str, mode: u32) -> Result<(), String
 
 pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
     let (mut out, mut policy, mut receipts, mut name) = (None, None, None, None);
+    let mut v2 = false;
     let mut rest = args;
     let server = loop {
         match rest {
             ["--out", dir, more @ ..] if out.is_none() => {
                 out = Some(PathBuf::from(dir));
+                rest = more;
+            }
+            // For every call the written command makes.
+            ["--receipts-v2", more @ ..] if !v2 => {
+                v2 = true;
                 rest = more;
             }
             ["--name", n, more @ ..] if name.is_none() => {
@@ -373,6 +386,9 @@ pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
     if let Some(receipts) = receipts {
         options.extend(["--receipts".to_string(), receipts]);
     }
+    if v2 {
+        options.push("--receipts-v2".to_string());
+    }
 
     let mut tools = Vec::new();
     {
@@ -405,7 +421,7 @@ pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let command = out.join("mcp");
-    create(&command, &script(utf8(&exe)?, policy, server), 0o700)?;
+    create(&command, &script(utf8(&exe)?, policy, v2, server), 0o700)?;
     if let Err(why) = create(&out.join("SKILL.md"), &skill(&name, &tools), 0o600) {
         // Ours, just made: both files or neither.
         let _ = std::fs::remove_file(&command);

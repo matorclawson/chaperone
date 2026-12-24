@@ -19,10 +19,11 @@ const USAGE: &str = "usage:
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
                 [--timeout SECONDS] [--receipts-v2] -- <command>
   chaperone call TOOL [--args JSON] [--policy FILE] [--receipts FILE]
-                 [--timeout SECONDS] -- <mcp server command>
+                 [--timeout SECONDS] [--receipts-v2] -- <mcp server command>
   chaperone mcp-to-cli --out DIR [--name NAME] [--policy FILE]
-                       [--receipts FILE] -- <mcp server command>
+                       [--receipts FILE] [--receipts-v2] -- <mcp server command>
   chaperone wrap-skill SKILL_DIR --out DIR [--name NAME] [--policy FILE]
+                       [--receipts-v2]
   chaperone gate [--policy FILE] [--receipts FILE] [--receipts-v2]
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>

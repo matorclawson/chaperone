@@ -63,11 +63,16 @@ fn scripts(skill: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 pub fn wrap(args: &[&str], usage: &str) -> Result<(), String> {
     let (mut skill, mut out, mut policy, mut name) = (None, None, None, None);
+    let mut v2 = false;
     let mut rest = args;
     loop {
         match rest {
             ["--out", dir, more @ ..] if out.is_none() => {
                 out = Some(PathBuf::from(dir));
+                rest = more;
+            }
+            ["--receipts-v2", more @ ..] if !v2 => {
+                v2 = true;
                 rest = more;
             }
             ["--name", n, more @ ..] if name.is_none() => {
@@ -128,11 +133,12 @@ pub fn wrap(args: &[&str], usage: &str) -> Result<(), String> {
         Some(path) => format!(" --policy {}", quoted(utf8(path)?)),
         None => String::new(),
     };
+    let version = if v2 { " --receipts-v2" } else { "" };
     let shim = format!(
         "#!/bin/sh\n# Written by chaperone wrap-skill.\n\
          case ${{1-}} in\n{cases}\
          *) echo \"usage: $0 SCRIPT [ARGUMENT...]\" >&2; exit 2 ;;\nesac\n\
-         shift\nexec {} run --tool \"$tool\"{option} -- \"$file\" \"$@\"\n",
+         shift\nexec {} run --tool \"$tool\"{option}{version} -- \"$file\" \"$@\"\n",
         quoted(utf8(&exe)?)
     );
     let guide = format!(
