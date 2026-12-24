@@ -36,8 +36,18 @@ def claim(path, key, content):
             db.execute("INSERT INTO posts VALUES (?, ?, NULL)", (key, content))
             return None
     if row[0] != content:
-        return {"state": "failed", "reason": "key_used_for_other_content"}
+        # Not `failed`: the post this key was first used for may be live.
+        return {"state": "unknown", "reason": "key_used_for_other_content"}
     return json.loads(row[1]) if row[1] else {"state": "unknown", "reason": "no_result_recorded"}
+
+
+def status(path, key):
+    """What is held for a key, without claiming it."""
+    with closing(connect(path)) as db:
+        row = db.execute("SELECT result FROM posts WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return {"state": "not_started"}
+    return json.loads(row[0]) if row[0] else {"state": "unknown", "reason": "no_result_recorded"}
 
 
 def record(path, key, result):

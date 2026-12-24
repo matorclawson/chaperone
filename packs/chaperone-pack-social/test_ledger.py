@@ -33,6 +33,13 @@ class Ledger(unittest.TestCase):
         other = ledger.digest("x_post", {"text": "hi"}, [b"other image"])
         self.assertEqual(ledger.claim(self.db, "k1", other)["reason"], "key_used_for_other_content")
 
+    def test_status_reads_without_claiming(self):
+        self.assertEqual(ledger.status(self.db, "k1"), {"state": "not_started"})
+        self.assertIsNone(ledger.claim(self.db, "k1", self.content))
+        self.assertEqual(ledger.status(self.db, "k1")["state"], "unknown")
+        ledger.record(self.db, "k1", {"state": "failed", "reason": "refused"})
+        self.assertEqual(ledger.status(self.db, "k1")["state"], "failed")
+
     def test_a_released_claim_can_be_sent_again(self):
         ledger.claim(self.db, "k1", self.content)
         ledger.release(self.db, "k1")

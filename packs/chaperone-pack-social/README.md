@@ -14,6 +14,8 @@ An MCP server over stdio, run as
 | `youtube_upload` | `video`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
 | `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
 | `youtube_thumbnail` | `video_id`, `image` |
+| `youtube_caption` | `video_id`, `captions_file`, `language`, `name` (one call, and key, for each track) |
+| `youtube_playlist_add` | `video_id`, `playlist_id` |
 | `linkedin_post` | `text`, `media`?, `title`? |
 | `instagram_publish` | `kind` (`reel`, `image`, `carousel`), `caption`, `media` |
 | `x_post` | `text`, `media`?, `reply_to`? (for threads) |
@@ -39,6 +41,20 @@ The result's text is one JSON object:
 this JSON, such as a refusal by the gate. Calling again with the same key is
 safe in every case: it returns what the ledger holds, or runs the call if it
 never started. A new key for an `unknown` post can publish it twice.
+
+## Status
+
+`publish_status` takes only `idempotency_key`, only reads the ledger, and is the
+one tool without `account`. It answers `published`, `failed`, `unknown` (the
+call was claimed and has no result, or is still running) or `not_started`
+(nothing is held for the key). After a reply that is not an outcome, such as a
+refusal by the gate, ask it: `not_started` means nothing was sent, once no call
+with that key is still waiting. If `publish_status` is refused too, the state
+stays `unknown`.
+
+A `failed` recorded for a key is final: that key never later reads `published`.
+A call with a used key and other contents is answered `unknown`
+(`key_used_for_other_content`), because it says nothing about the first post.
 
 ## Ledger
 
