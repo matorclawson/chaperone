@@ -1,4 +1,5 @@
 mod gate;
+mod mcp;
 mod queue;
 mod run;
 mod wrap;
@@ -15,6 +16,10 @@ const USAGE: &str = "usage:
                      -- <mcp server command>
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
                 [--timeout SECONDS] -- <command>
+  chaperone call TOOL [--args JSON] [--policy FILE] [--receipts FILE]
+                 [--timeout SECONDS] -- <mcp server command>
+  chaperone mcp-to-cli --out DIR [--name NAME] [--policy FILE]
+                       [--receipts FILE] -- <mcp server command>
   chaperone gate [--policy FILE] [--receipts FILE]
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
@@ -44,6 +49,8 @@ fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["run", rest @ ..] => return run::run(rest, USAGE),
         ["gate", rest @ ..] => gate::run(rest, USAGE)?,
+        ["call", rest @ ..] => return mcp::call(rest, USAGE),
+        ["mcp-to-cli", rest @ ..] => mcp::compile(rest, USAGE)?,
         ["policy", "check", path] => {
             let p = policy::Policy::load(Path::new(path)).map_err(|e| e.to_string())?;
             println!("ok: {} tool rule(s)", p.tool_count());
