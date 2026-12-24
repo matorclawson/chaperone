@@ -1,8 +1,25 @@
 //! End-to-end tests with local MCP server fixtures.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Starts one process at a time. macOS makes a pipe and marks it close-on-exec
+/// in two steps, so a process started in between by a test running alongside
+/// inherits it, and then the pipe's reader does not see it end. Every process
+/// here must be started this way.
+trait Start {
+    fn start(&mut self) -> Child;
+}
+
+impl Start for Command {
+    fn start(&mut self) -> Child {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        self.spawn().unwrap()
+    }
+}
 
 const SERVER: &str = r#"
 while IFS= read -r line; do
@@ -35,8 +52,7 @@ fn proxies_a_server_process() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#,
         "\n",
@@ -95,8 +111,7 @@ fn an_unanswered_call_is_a_failure() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .start();
         let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"report"}}"#;
         writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
         let out = child.wait_with_output().unwrap();
@@ -130,7 +145,10 @@ fn server_stderr_is_scrubbed_unless_passed() {
         let out = command
             .args(["--", "/bin/sh", "-c", server])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .start()
+            .wait_with_output()
             .unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(out.status.success(), "{stderr}");
@@ -160,8 +178,7 @@ fn a_server_that_stops_accepting_input_ends_the_session() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let mut ready = String::new();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     stdout.read_line(&mut ready).unwrap();
@@ -224,8 +241,7 @@ fn queued_lines_are_delivered_or_the_exit_says_so() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .start();
         let big = "x".repeat(1024 * 1024);
         let note = format!(
             r#"{{"jsonrpc":"2.0","method":"notifications/progress","params":{{"m":"{big}"}}}}"#
@@ -269,8 +285,7 @@ fn many_waiting_calls_all_get_both_receipts() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let input: String = (0..CALLS)
         .map(|i| {
             format!(
@@ -339,8 +354,7 @@ for line in sys.stdin.buffer:
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let filler = filler.to_string();
     let mut stdin = child.stdin.take().unwrap();
     let writer = std::thread::spawn(move || {
@@ -385,8 +399,7 @@ fn a_v2_log_names_the_call_the_server_never_answered() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .start();
     let mut stdin = child.stdin.take().unwrap();
     for id in [1, 2] {
         writeln!(
