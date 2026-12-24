@@ -13,6 +13,13 @@ const text = (max, min = 1) => (v) => {
 };
 const matching = (pattern) => (v) => typeof v === "string" && pattern.test(v) && !v.includes("\n");
 const one = (...values) => (v) => values.includes(v);
+// A day that does not exist, such as 30 February, is not moved to the next one:
+// what is shown must be what is enforced.
+const instant = (v) => {
+  if (!matching(TIMESTAMP)(v)) return false;
+  const at = Date.parse(v);
+  return !Number.isNaN(at) && new Date(at).toISOString() === `${v.slice(0, -1)}.000Z`;
+};
 
 const SHAPES = {
   "chaperone.intervention-card/v1": {
@@ -22,7 +29,7 @@ const SHAPES = {
     dry_run_diff: text(4096),
     risk_class: one("low", "medium", "high"),
     idempotency_key: matching(SHA256),
-    expires_at: (v) => matching(TIMESTAMP)(v) && !Number.isNaN(Date.parse(v)),
+    expires_at: instant,
     challenge: text(4096, 16),
     can_edit: (v) => typeof v === "boolean",
   },
@@ -116,22 +123,28 @@ export function renderResult(card) {
  * runtime still checks everything. Returns a function that closes the card.
  */
 export function mountIntervention(element, card, onDecision, { now = Date.now } = {}) {
+  if (typeof onDecision !== "function") throw new TypeError("onDecision must be a function");
   element.innerHTML = renderIntervention(card);
   const { attempt_id, challenge } = card;
   const expires = Date.parse(card.expires_at);
   const buttons = [...element.querySelectorAll("[data-decision]")];
   const status = element.querySelector(".cc-status");
   let open = true;
+  let timer;
   const close = (why) => {
     open = false;
     clearTimeout(timer);
     for (const b of buttons) b.disabled = true;
     status.textContent = why;
   };
-  // Past this delay a timer fires at once; the click check still holds.
-  const delay = Math.min(Math.max(expires - now(), 0), 2 ** 31 - 1);
-  const timer = setTimeout(() => close("This request has expired."), delay);
-  timer?.unref?.();
+  // A timer cannot wait longer than this, so a far expiry takes several.
+  const watch = () => {
+    const left = expires - now();
+    if (left <= 0) return close("This request has expired.");
+    timer = setTimeout(watch, Math.min(left, 2 ** 31 - 1));
+    timer?.unref?.();
+  };
+  watch();
   for (const b of buttons) {
     b.addEventListener("click", async () => {
       if (!open) return;

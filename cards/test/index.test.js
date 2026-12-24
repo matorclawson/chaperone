@@ -58,6 +58,8 @@ test("anything the schema refuses throws, without repeating it", () => {
     { ...intervention, extra: 1 },
     { ...intervention, risk_class: 'low" onmouseover="x' },
     { ...intervention, expires_at: "2026-13-99T99:99:99Z" },
+    { ...intervention, expires_at: "2026-02-30T10:00:00Z" },
+    { ...intervention, expires_at: "2026-12-23T24:00:00Z" },
     { ...intervention, attempt_id: `${intervention.attempt_id}\n` },
     { ...intervention, challenge: "short-secret" },
     { ...intervention, summary: "x".repeat(1025) },
@@ -106,4 +108,26 @@ test("one decision, and none after expiry", async () => {
   assert.match(lost.status.textContent, /Could not confirm/);
   assert.ok(lost.buttons.every((b) => b.disabled));
   close();
+});
+
+test("an expiry further off than one timer can wait", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const card = { ...intervention, expires_at: "2026-02-15T00:00:00Z" };
+  let time = Date.parse("2026-01-01T00:00:00Z");
+  const host = element();
+  mountIntervention(host, card, () => {}, { now: () => time });
+  const step = (ms) => {
+    time += ms;
+    t.mock.timers.tick(ms);
+  };
+  step(2 ** 31 - 1);
+  assert.ok(host.buttons.every((b) => !b.disabled), host.status.textContent);
+  step(Date.parse(card.expires_at) - time);
+  assert.ok(host.buttons.every((b) => b.disabled));
+  assert.match(host.status.textContent, /expired/);
+
+  const past = element();
+  mountIntervention(past, card, () => {}, { now: () => time });
+  assert.ok(past.buttons.every((b) => b.disabled), "closed at once");
+  assert.throws(() => mountIntervention(element(), card), TypeError);
 });
