@@ -45,7 +45,10 @@ agent need not load every schema. Each call starts the server, goes through
 `wrap-mcp` and ends it, so the policy, approval, redaction and receipts are the
 proxy's. Know these:
 
-- The repeat and rate caps do **not** carry from one call to the next.
+- The repeat and rate caps carry from one call to the next: `call` and `run`
+  count them in a `caps-*` file beside the default receipt logs, one for each
+  policy file. A call that cannot be counted is denied. Anyone who can delete
+  that file resets the counts.
 - Tool descriptions come from the server. They are cut to one short line of
   ASCII and marked as the server's words, which lowers but does not remove the
   chance that an agent obeys them. Read the `SKILL.md` before using it.
@@ -117,7 +120,7 @@ as its maintainer reports from the source. It has not been run end to end here.
   started may keep running. It has no memory ceiling.
 - Redacting by field name can change the type of a value (a numeric `tokens`
   field becomes a string).
-- The loop breaker forgets its counts when the proxy restarts. It caps repeats;
+- The loop breaker of `wrap-mcp` and `gate` forgets its counts on a restart. It caps repeats;
   it does not return an earlier result for the same key.
 - A receipt is synced to disk before and after each allowed call.
   Calls that are waiting together share a sync. The cost follows the disk's

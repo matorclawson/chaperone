@@ -13,6 +13,7 @@ use chaperone_core::{policy, receipt, scrub};
 const USAGE: &str = "usage:
   chaperone wrap-mcp [--policy FILE] [--receipts FILE] [--pass-media]
                      [--pass-server-stderr] [--receipts-v2]
+                     [--share-caps]
                      -- <mcp server command>
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
                 [--timeout SECONDS] -- <command>

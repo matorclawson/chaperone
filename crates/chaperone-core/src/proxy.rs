@@ -5,9 +5,10 @@
 //! is forwarded; if it cannot be written, the call does not happen.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::breaker::Breaker;
+use crate::breaker::{self, Breaker};
 use crate::card::Approval;
 use crate::policy::{Decision, Mode, Policy};
 use crate::receipt::{new_attempt_id, Event, Outcome, ReceiptWriter, Step};
@@ -83,6 +84,7 @@ pub struct Gate<A> {
     receipts: ReceiptWriter,
     approver: A,
     breaker: Breaker,
+    shared_caps: Option<PathBuf>,
     pending: HashMap<String, Pending>,
     /// Ids of server `ping`s the client has not answered.
     server_pings: HashSet<String>,
@@ -244,12 +246,20 @@ impl<A: Approver> Gate<A> {
             receipts,
             approver,
             breaker: Breaker::default(),
+            shared_caps: None,
             pending: HashMap::new(),
             server_pings: HashSet::new(),
             cards: 0,
             pass_media: false,
             group_commit: false,
         }
+    }
+
+    /// Counts calls toward the caps in `file` instead of in memory, so that
+    /// they carry across processes that share it.
+    pub fn shared_caps(mut self, file: PathBuf) -> Self {
+        self.shared_caps = Some(file);
+        self
     }
 
     /// Lets image and audio data through without scanning it.
@@ -458,13 +468,23 @@ impl<A: Approver> Gate<A> {
         let mut refusal = format!("policy denies `{shown}`");
         let key = crate::receipt::idempotency_key(tool, input.as_bytes());
 
-        if decision != Decision::Deny
-            && !self
-                .breaker
-                .admit(tool, &key, self.policy.caps(), Instant::now())
-        {
-            decision = Decision::Deny;
-            refusal = format!("too many calls to `{shown}`; wait before trying again");
+        if decision != Decision::Deny {
+            let caps = self.policy.caps();
+            let admitted = match &self.shared_caps {
+                Some(file) => breaker::admit_shared(file, tool, &key, caps),
+                None => Ok(self.breaker.admit(tool, &key, caps, Instant::now())),
+            };
+            match admitted {
+                Ok(true) => {}
+                Ok(false) => {
+                    decision = Decision::Deny;
+                    refusal = format!("too many calls to `{shown}`; wait before trying again");
+                }
+                Err(e) => {
+                    decision = Decision::Deny;
+                    refusal = format!("cannot count calls to `{shown}`: {e}");
+                }
+            }
         }
 
         let attempt = if self.receipts.version() == 2 {

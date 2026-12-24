@@ -107,6 +107,12 @@ fn a_compiled_server_is_listed_and_called_through_the_gate() {
         "{stderr}"
     );
     assert!(!run(&["send", "[1]"]).status.success());
+    // Each call is a new process; the repeat cap still sees them all.
+    for _ in 0..2 {
+        assert!(run(&["send", r#"{"to":"ann"}"#]).status.success());
+    }
+    let out = run(&["send", r#"{"to":"ann"}"#]);
+    assert!(said(&out).1.contains("too many calls"), "{}", said(&out).1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -157,6 +163,7 @@ time.sleep(120)
         .arg(dir.join("receipts.jsonl"))
         .args(["--", "python3", "-I", "-c", server])
         .arg(&pid)
+        .env("HOME", &dir)
         .output()
         .unwrap();
     let (_, stderr) = said(&out);

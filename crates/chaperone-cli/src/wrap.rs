@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use chaperone_core::policy::Policy;
 use chaperone_core::proxy::{Approver, Gate, Send};
 use chaperone_core::receipt::{self, ReceiptWriter};
 use chaperone_core::scrub;
+use chaperone_core::sha256;
 
 use crate::queue::{Event, Peer, Queues, MAX_BYTES};
 
@@ -186,14 +187,28 @@ pub(crate) fn default_policy() -> Result<PathBuf, String> {
     Ok(home()?.join(dir).join("chaperone.yaml"))
 }
 
-/// One log per run: a log has one writer at a time.
-pub(crate) fn default_receipts() -> Result<PathBuf, String> {
+fn state_dir() -> Result<PathBuf, String> {
     let dir = home()?.join(if cfg!(target_os = "macos") {
         "Library/Logs/ac.zeo/chaperone"
     } else {
         ".local/state/chaperone"
     });
     receipt::create_dir_durably(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Where the caps of one policy are counted across processes.
+pub(crate) fn shared_caps(policy: &Path) -> Result<PathBuf, String> {
+    let policy = policy
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", policy.display()))?;
+    let name = sha256::hex(policy.as_os_str().as_encoded_bytes());
+    Ok(state_dir()?.join(format!("caps-{name}")))
+}
+
+/// One log per run: a log has one writer at a time.
+pub(crate) fn default_receipts() -> Result<PathBuf, String> {
+    let dir = state_dir()?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock is before 1970")?;
@@ -208,6 +223,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     let mut policy = None;
     let mut receipts = None;
     let (mut pass_stderr, mut pass_media, mut v2) = (false, false, false);
+    let mut share_caps = false;
     let mut rest = args;
     let command = loop {
         match rest {
@@ -217,6 +233,10 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--share-caps", more @ ..] => {
+                share_caps = true;
                 rest = more;
             }
             ["--receipts-v2", more @ ..] => {
@@ -241,6 +261,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         Some(path) => path,
         None => default_policy()?,
     };
+    let caps_file = share_caps.then(|| shared_caps(&policy)).transpose()?;
     let policy = Policy::load(&policy).map_err(|e| e.to_string())?;
     let receipts = match receipts {
         Some(path) => path,
@@ -295,6 +316,9 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     let mut gate = Gate::new(policy, writer, Terminal::default()).group_commit();
     if pass_media {
         gate = gate.pass_media();
+    }
+    if let Some(file) = caps_file {
+        gate = gate.shared_caps(file);
     }
     let mut deadline: Option<Instant> = None;
     let mut failure = None;
