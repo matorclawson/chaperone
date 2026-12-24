@@ -61,7 +61,12 @@ const SURROGATE = /\p{Surrogate}/u;
 function copy(value, loose, depth = 0) {
   if (depth > MAX_DEPTH) throw new TypeError("nested too deeply");
   if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (!loose && Object.is(value, -0)) {
+      throw new TypeError("negative zero cannot be preserved in JSON");
+    }
+    return value;
+  }
   if (typeof value === "string" && !SURROGATE.test(value)) return value;
   if (Array.isArray(value)) {
     return Array.from(value, (item) => copy(item, loose, depth + 1));
