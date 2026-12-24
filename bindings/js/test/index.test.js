@@ -66,6 +66,9 @@ test("harden", async (t) => {
   for (const bad of [undefined, NaN, 1n, new Date(), new Map(), () => {}, "\udcff", cycle]) {
     await assert.rejects(send(bad), { name: "ChaperoneError" });
   }
+  for (const bad of [-0, { nested: [-0] }]) {
+    await assert.rejects(send(bad), /negative zero cannot be preserved in JSON/);
+  }
   // A result that cannot be sent is the function's failure; the gate lives on.
   const results = [new Date(), "\udcff", cycle, undefined];
   const odd = wrap((n) => results[n], "send");
