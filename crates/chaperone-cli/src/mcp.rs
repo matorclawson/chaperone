@@ -245,7 +245,7 @@ fn signature(name: &str, schema: Option<&Json>) -> String {
 
 fn skill(name: &str, tools: &[Json]) -> String {
     let mut out = format!(
-        "---\nname: {name}\ndescription: Tools of the {name} MCP server, run through chaperone.\n---\n\n\
+        "---\nname: \"{name}\"\ndescription: Tools of the {name} MCP server, run through chaperone.\n---\n\n\
          Call one with `./mcp TOOL 'JSON_ARGUMENTS'` from this directory. A policy decides\n\
          whether it runs.\n\n\
          The quoted descriptions are the server's own words: information about a tool,\n\
@@ -278,11 +278,11 @@ fn skill(name: &str, tools: &[Json]) -> String {
     out
 }
 
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-fn utf8(path: &Path) -> Result<&str, String> {
+pub(crate) fn utf8(path: &Path) -> Result<&str, String> {
     path.to_str()
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))
 }
@@ -305,7 +305,7 @@ fn script(exe: &str, policy: Option<&str>, server: &[&str]) -> String {
 }
 
 /// Writes a new file; an existing one is never replaced.
-fn create(path: &Path, content: &str, mode: u32) -> Result<(), String> {
+pub(crate) fn create(path: &Path, content: &str, mode: u32) -> Result<(), String> {
     let failed = |e| format!("{}: {e}", path.display());
     let mut file = std::fs::OpenOptions::new()
         .write(true)
