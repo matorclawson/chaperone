@@ -40,5 +40,7 @@ fills in itself is **not** part of it, so pass every value that matters. `this`
 is not part of it either. Arguments must be plain JSON values (no `undefined`,
 `Date` or class instances); in a return value, `undefined` properties are left
 out and returning nothing gives `null`. Generator functions are refused.
+The TypeScript result type is `JsonValue`, not the function's own, because
+redaction can change the type of any part.
 
 Neither package is published.

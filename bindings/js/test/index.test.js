@@ -71,6 +71,9 @@ test("harden", async (t) => {
   const odd = wrap((n) => results[n], "send");
   for (const n of [0, 1, 2]) await assert.rejects(odd(n), ToolError);
   assert.equal(await odd(3), null);
+  // Why the declared result is any JSON value: redaction can change a type.
+  const counted = wrap(() => ({ usage: { tokens: 12 } }), "send");
+  assert.equal(typeof (await counted()).usage.tokens, "string");
 
   // Calls made at once each get their own answer, and the caps count them.
   const both = await Promise.allSettled([send("b"), send("b"), send("b")]);
