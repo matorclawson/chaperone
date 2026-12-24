@@ -1,8 +1,24 @@
 # chaperone-pack-social (proposed)
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. **No network operation exists yet:**
-there is no server, and nothing here can publish.
+ledger that makes a repeated call safe. **Only `youtube_upload` and
+`publish_status` exist.** The upload has run against a faked network only:
+nothing has been published with it.
+
+## Run
+
+```sh
+export CHAPERONE_MEDIA_ROOT=/absolute/path/to/episode
+export CHAPERONE_SOCIAL_LEDGER=/absolute/path/to/publish.db
+export CHAPERONE_SOCIAL_ACCOUNT=prof-rod
+chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
+  python3 /absolute/path/to/server.py
+```
+
+One server serves one account. `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` and
+`YOUTUBE_REFRESH_TOKEN` come from the environment, or from the Keychain items
+`ducktyper.<account>.<variable>`. Google may force a video uploaded by an
+unaudited API project to stay private.
 
 ## Call
 
@@ -11,7 +27,7 @@ An MCP server over stdio, run as
 
 | Tool | Fields, besides `account` and `idempotency_key` |
 | --- | --- |
-| `youtube_upload` | `video`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
+| `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
 | `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
 | `youtube_thumbnail` | `video_id`, `image` |
 | `youtube_caption` | `video_id`, `captions_file`, `language`, `name` (one call, and key, for each track) |
@@ -25,7 +41,15 @@ An MCP server over stdio, run as
   list of paths.
 - `idempotency_key`: 1 to 128 of `A-Za-z0-9_.:-`, one for each post, target and
   revision. Store it before the first call.
+- `video_sha256` binds the approval to the contents. A file that differs is
+  refused before its last bytes are sent.
 - Scheduling stays with the caller.
+
+**Length limit under `confirm`.** Chaperone shows the whole call for approval
+and denies one it cannot show in 2000 characters, the tool name and every field
+included. So a long `description` is refused today, well under YouTube's 5000
+bytes. It is not moved to a file, because then you would approve text you had not
+seen. A caller's timeout must also cover the approval and the upload.
 
 ## Outcome
 
@@ -35,7 +59,11 @@ The result's text is one JSON object:
 | --- | --- | --- |
 | `published` | `remote_id`, `url`?, `shortcode`? | The network confirmed it. |
 | `failed` | `reason` | The network refused it. Use a new key to try again. |
+| `not_started` | `reason`? | Nothing was published. The same key may be used again. |
 | `unknown` | `reason` | It may be live. Check the network before anything else. |
+
+When an upload's outcome is lost, the server ends without replying, so that the
+receipt says `uncertain`. Start it again and ask `publish_status`.
 
 **Anything else is `unknown`**: no reply, a closed pipe, or a reply that is not
 this JSON, such as a refusal by the gate. Calling again with the same key is
