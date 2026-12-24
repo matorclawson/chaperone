@@ -305,13 +305,18 @@ fn script(exe: &str, policy: Option<&str>, server: &[&str]) -> String {
 
 /// Writes a new file; an existing one is never replaced.
 fn create(path: &Path, content: &str, mode: u32) -> Result<(), String> {
-    std::fs::OpenOptions::new()
+    let failed = |e| format!("{}: {e}", path.display());
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(mode)
         .open(path)
-        .and_then(|mut f| f.write_all(content.as_bytes()))
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(failed)?;
+    file.write_all(content.as_bytes()).map_err(|e| {
+        // Half a file would only stand in the way of the next try.
+        let _ = std::fs::remove_file(path);
+        failed(e)
+    })
 }
 
 pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
