@@ -16,7 +16,8 @@ const one = (...values) => (v) => values.includes(v);
 // A day that does not exist, such as 30 February, is not moved to the next one:
 // what is shown must be what is enforced.
 const instant = (v) => {
-  if (!matching(TIMESTAMP)(v)) return false;
+  // Year 0000 is refused, as the contract's validator refuses it.
+  if (!matching(TIMESTAMP)(v) || v.startsWith("0000")) return false;
   const at = Date.parse(v);
   return !Number.isNaN(at) && new Date(at).toISOString() === `${v.slice(0, -1)}.000Z`;
 };

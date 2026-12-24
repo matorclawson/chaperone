@@ -60,6 +60,7 @@ test("anything the schema refuses throws, without repeating it", () => {
     { ...intervention, expires_at: "2026-13-99T99:99:99Z" },
     { ...intervention, expires_at: "2026-02-30T10:00:00Z" },
     { ...intervention, expires_at: "2026-12-23T24:00:00Z" },
+    { ...intervention, expires_at: "0000-01-01T00:00:00Z" },
     { ...intervention, attempt_id: `${intervention.attempt_id}\n` },
     { ...intervention, challenge: "short-secret" },
     { ...intervention, summary: "x".repeat(1025) },
@@ -111,18 +112,29 @@ test("one decision, and none after expiry", async () => {
 });
 
 test("an expiry further off than one timer can wait", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // A stand-in for the one timer the card holds. The runner's mock timers
+  // differ between the Node versions this package supports.
+  const real = { setTimeout, clearTimeout };
+  t.after(() => Object.assign(globalThis, real));
+  let pending;
+  globalThis.setTimeout = (run, delay) => {
+    assert.ok(delay <= 2 ** 31 - 1, "longer than a timer can wait");
+    pending = { run, delay };
+    return pending;
+  };
+  globalThis.clearTimeout = () => {};
   const card = { ...intervention, expires_at: "2026-02-15T00:00:00Z" };
   let time = Date.parse("2026-01-01T00:00:00Z");
   const host = element();
   mountIntervention(host, card, () => {}, { now: () => time });
-  const step = (ms) => {
-    time += ms;
-    t.mock.timers.tick(ms);
+  const fire = () => {
+    time += pending.delay;
+    pending.run();
   };
-  step(2 ** 31 - 1);
+  fire();
   assert.ok(host.buttons.every((b) => !b.disabled), host.status.textContent);
-  step(Date.parse(card.expires_at) - time);
+  fire();
+  assert.equal(time, Date.parse(card.expires_at));
   assert.ok(host.buttons.every((b) => b.disabled));
   assert.match(host.status.textContent, /expired/);
 
