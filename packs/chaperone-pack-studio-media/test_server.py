@@ -3,8 +3,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import urllib.error
@@ -19,8 +21,12 @@ STUB = """
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import server
+def locked(*args, **kwargs):
+    raise PermissionError()
+if os.environ.get("STUB") == "locked":
+    os.unlink = locked
 def send(method, url, headers=None, body=None):
-    if os.environ.get("STUB") == "cut":
+    if os.environ.get("STUB") in ("cut", "locked"):
         raise server.Uncertain("cut off")
     return b"audio"
 server.send = send
@@ -148,6 +154,54 @@ class Media(Root):
                 with self.assertRaises(expected):
                     server.send(method, "https://api.example.com/x")
 
+    def answered(self, method, response):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def serve():
+            connection = listener.accept()[0]
+            with connection:
+                connection.recv(65536)
+                connection.sendall(response)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{listener.getsockname()[1]}/x"
+            return server.send(method, url, body=b"x" if method == "POST" else None)
+        finally:
+            thread.join()
+
+    def test_only_a_whole_body_is_accepted(self):
+        ok = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+        chunked = ok + b"Transfer-Encoding: chunked\r\n\r\n5\r\naudio\r\n"
+        for whole in (ok + b"Content-Length: 5\r\n\r\naudio", chunked + b"0\r\n\r\n"):
+            self.assertEqual(self.answered("POST", whole), b"audio")
+        for cut in (ok + b"Content-Length: 20\r\n\r\naudio", chunked, ok + b"\r\naudio"):
+            with self.assertRaises(server.Uncertain):
+                self.answered("POST", cut)
+            with self.assertRaises(server.Refused):
+                self.answered("GET", cut)
+
+    def test_a_folder_swapped_for_a_link_is_not_followed(self):
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (self.root / "ep").mkdir()
+        real_open = os.open
+
+        def swap(path, flags, *args, **kwargs):
+            # The folder turns into a link after the name was checked.
+            if path == "ep" and not (self.root / "ep").is_symlink():
+                (self.root / "ep").rmdir()
+                (self.root / "ep").symlink_to(outside)
+            return real_open(path, flags, *args, **kwargs)
+
+        self.providers()
+        with mock.patch.object(server.os, "open", swap):
+            self.assertTrue(self.tool("elevenlabs_sound", text="pop", out="ep/a.mp3")[0])
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(self.sent, [])
+
     def test_launcher_gives_only_the_named_providers_keys(self):
         security = self.root / "security"
         security.write_text("#!/bin/sh\necho from-keychain\n")
@@ -171,7 +225,7 @@ class Gated(Root):
         binary = os.environ["CHAPERONE_BIN"]
         proxy = subprocess.Popen(
             [binary, "wrap-mcp", "--receipts-v2", "--receipts", str(receipts),
-             "--policy", str(HERE / "chaperone.yaml"), "--",
+             "--share-caps", "--policy", str(HERE / "chaperone.yaml"), "--",
              sys.executable, "-B", "-c", STUB, str(HERE)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=dict(os.environ, STUB=mode, HOME=str(self.root.parent)),
@@ -197,6 +251,11 @@ class Gated(Root):
         self.assertEqual([r["outcome"] for r in log], ["authorized", "uncertain"])
         self.assertIn("uncertain", errors)
         self.assertFalse((self.root / "acut.mp3").exists())
+
+    def test_a_failed_cleanup_leaves_the_outcome_uncertain(self):
+        _, log, errors = self.gated("locked")
+        self.assertEqual([r["outcome"] for r in log], ["authorized", "uncertain"])
+        self.assertIn("could not remove", errors)
 
 
 if __name__ == "__main__":

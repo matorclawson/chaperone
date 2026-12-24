@@ -1,14 +1,16 @@
 """Stdio MCP server for the DuckTyper media providers. Run it behind wrap-mcp."""
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import socket
 import ssl
+import stat
 import sys
 import time
 import urllib.error
@@ -63,7 +65,11 @@ def send(method, url, headers=None, body=None):
     host = urllib.parse.urlsplit(url).hostname
     try:
         with OPENER.open(request, timeout=TIMEOUT) as response:
+            # A body that ends with the connection cannot be told from a cut one,
+            # and a short Content-Length body is returned without an error.
+            framed = response.chunked or response.length is not None
             data = response.read(MAX_RESPONSE + 1)
+            complete = framed and (response.chunked or not response.length)
     except urllib.error.HTTPError as error:
         # The provider's text is not passed on: it can repeat the request.
         raise Refused(f"{host} answered HTTP {error.code}") from None
@@ -77,6 +83,10 @@ def send(method, url, headers=None, body=None):
         raise Uncertain(f"no answer from {host}") from None
     if len(data) > MAX_RESPONSE:
         raise Refused(f"the response from {host} is too large")
+    if not complete:
+        if method == "GET":
+            raise Refused(f"the answer from {host} was cut off")
+        raise Uncertain(f"the answer from {host} was cut off")
     return data
 
 
@@ -97,32 +107,57 @@ def key(provider):
     return value
 
 
-def inside(name):
-    """A path under the media root. Hidden files and links out are refused."""
+@contextlib.contextmanager
+def under_root(name, create=False):
+    """The open folder and file name for a path under the media root.
+
+    Each folder is opened from the one above without following links, so a
+    change to the tree during a call cannot lead out of the root.
+    """
     root = os.environ.get("CHAPERONE_MEDIA_ROOT")
     if not root or not os.path.isabs(root):
         raise Refused("CHAPERONE_MEDIA_ROOT must be an absolute directory")
-    root = Path(root).resolve()
-    path = (root / name).resolve()
-    if root not in path.parents:
-        raise Refused("the path is outside the media root")
-    if any(part.startswith(".") for part in path.relative_to(root).parts):
-        raise Refused("hidden files and folders are refused")
-    return path
+    path = PurePosixPath(name)
+    if path.is_absolute() or not path.parts:
+        raise Refused("the path must be relative to the media root")
+    if any(part.startswith(".") for part in path.parts):
+        raise Refused("hidden files and folders, and `..`, are refused")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    folder = None
+    try:
+        try:
+            folder = os.open(Path(root).resolve(), flags)
+            for part in path.parts[:-1]:
+                if create:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(part, dir_fd=folder)
+                parent, folder = folder, os.open(part, flags, dir_fd=folder)
+                os.close(parent)
+        except OSError:
+            raise Refused("cannot open the folder; links are refused") from None
+        yield folder, path.parts[-1]
+    finally:
+        if folder is not None:
+            os.close(folder)
 
 
 def read_input(name, suffixes):
-    path = inside(name)
-    if path.suffix.lower() not in suffixes:
+    source = PurePosixPath(name)
+    if source.suffix.lower() not in suffixes:
         raise Refused(f"the input must be one of {', '.join(suffixes)}")
-    try:
-        with open(path, "rb") as file:
-            data = file.read(MAX_INPUT + 1)
-    except OSError:
-        raise Refused("cannot read the input file") from None
+    with under_root(name) as (folder, leaf):
+        try:
+            # Not blocking, so that a pipe cannot hold the server.
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(leaf, flags, dir_fd=folder), "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    raise Refused("the input is not a file")
+                data = file.read(MAX_INPUT + 1)
+        except OSError:
+            raise Refused("cannot read the input file; links are refused") from None
     if len(data) > MAX_INPUT:
         raise Refused("the input file is too large")
-    return path, data
+    return source, data
 
 
 def digest(data):
@@ -330,24 +365,28 @@ def call(name, args):
         raise Refused("unknown tool")
     handler, _, required, optional = TOOLS[name]
     check(args, required, optional)
-    path = inside(args["out"])
-    # Claim the file before paying for its contents; nothing is overwritten.
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        out = open(path, "xb")
-    except OSError:
-        raise Refused("cannot create the output file; it must not exist yet") from None
-    done = False
-    try:
-        with out:
-            data, extra = handler(args)
-            if not data:
-                raise Refused("the provider returned nothing")
-            out.write(data)
-        done = True
-    finally:
-        if not done:
-            path.unlink(missing_ok=True)
+    with under_root(args["out"], create=True) as (folder, leaf):
+        # Claim the file before paying for its contents; nothing is overwritten.
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            out = os.fdopen(os.open(leaf, flags, 0o644, dir_fd=folder), "wb")
+        except OSError:
+            raise Refused("cannot create the output file; it must not exist yet") from None
+        done = False
+        try:
+            with out:
+                data, extra = handler(args)
+                if not data:
+                    raise Refused("the provider returned nothing")
+                out.write(data)
+            done = True
+        finally:
+            if not done:
+                # A failed cleanup must not replace how the call failed.
+                try:
+                    os.unlink(leaf, dir_fd=folder)
+                except OSError:
+                    print("studio-media: could not remove the unfinished output", file=sys.stderr)
     # No path: Chaperone redacts a long one as a secret, and the caller has `out`.
     return dict({"bytes": len(data), "sha256": digest(data)}, **extra)
 

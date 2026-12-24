@@ -14,8 +14,8 @@ An MCP server for the media providers of the DuckTyper studios, to run behind
 | `recraft_remove_background` | `image` |
 | `nanobanana_image` | `prompt`, `image`?, `model`? |
 
-`out`, `audio` and `image` are paths under `CHAPERONE_MEDIA_ROOT`. An output
-must not exist yet. The result is the output's size and SHA-256, with the
+`out`, `audio` and `image` are paths relative to `CHAPERONE_MEDIA_ROOT`, with
+no links, hidden names or `..`. An output must not exist yet. The result is the output's size and SHA-256, with the
 input's SHA-256 where there is one; `speechmatics_align` writes the json-v2
 transcript to `out`.
 
@@ -23,7 +23,7 @@ transcript to `out`.
 
 ```sh
 export CHAPERONE_MEDIA_ROOT=/absolute/path/to/episode
-chaperone wrap-mcp --receipts-v2 --policy chaperone.yaml -- \
+chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
   python3 /absolute/path/to/launch.py elevenlabs rime
 ```
 
@@ -42,7 +42,7 @@ With OpenPassword, start Chaperone through it, after its owner approves:
 ```sh
 openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
   --purpose "speak an episode" -- \
-  chaperone wrap-mcp --receipts-v2 --policy chaperone.yaml -- \
+  chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
   python3 /absolute/path/to/launch.py rime
 ```
 
@@ -51,8 +51,14 @@ openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
 - The shipped policy lets all eight tools run unattended, at most 30 calls a
   tool and 2 identical ones a minute. There is no limit on total spend. Set a
   tool to `confirm` or `dry-run` to change that.
+- With `--share-caps`, as above, those counts are shared by every wrapper using
+  the same policy file. Without it each wrapper process counts alone, and a
+  restart forgets.
 - A receipt's input hash covers the arguments, so paths, not file contents. The
   result's hashes cover the contents.
+- A provider's answer counts only if it is complete: a cut one, or one that
+  ends only when the connection does, is `uncertain` for a request that was
+  sent with a body.
 - If a request may have reached a provider and no answer came back, the server
   ends without replying, and the v2 receipt says `uncertain`. Start it again;
   do not repeat the call without checking with the provider. Calls still
