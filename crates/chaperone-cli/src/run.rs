@@ -212,6 +212,7 @@ fn show(to: &mut impl Write, content: &str) -> Result<(), String> {
 pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
     let mut policy = None;
     let mut receipts = None;
+    let mut v2 = false;
     let mut tool = None;
     let mut timeout = None;
     let mut rest = args;
@@ -223,6 +224,10 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
             }
             ["--receipts", path, more @ ..] if receipts.is_none() => {
                 receipts = Some(PathBuf::from(path));
+                rest = more;
+            }
+            ["--receipts-v2", more @ ..] if !v2 => {
+                v2 = true;
                 rest = more;
             }
             ["--tool", name, more @ ..] if tool.is_none() => {
@@ -251,7 +256,12 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         Some(path) => path,
         None => default_receipts()?,
     };
-    let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
+    let writer = if v2 {
+        ReceiptWriter::open_v2(&receipts)
+    } else {
+        ReceiptWriter::open(&receipts)
+    };
+    let writer = writer.map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
     let max_output = policy.for_tool(tool).max_output_bytes;
     let mut gate = Gate::new(policy, writer, Terminal::default()).shared_caps(caps_file);

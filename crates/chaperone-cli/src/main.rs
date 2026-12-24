@@ -17,13 +17,13 @@ const USAGE: &str = "usage:
                      [--share-caps]
                      -- <mcp server command>
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
-                [--timeout SECONDS] -- <command>
+                [--timeout SECONDS] [--receipts-v2] -- <command>
   chaperone call TOOL [--args JSON] [--policy FILE] [--receipts FILE]
                  [--timeout SECONDS] -- <mcp server command>
   chaperone mcp-to-cli --out DIR [--name NAME] [--policy FILE]
                        [--receipts FILE] -- <mcp server command>
   chaperone wrap-skill SKILL_DIR --out DIR [--name NAME] [--policy FILE]
-  chaperone gate [--policy FILE] [--receipts FILE]
+  chaperone gate [--policy FILE] [--receipts FILE] [--receipts-v2]
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
