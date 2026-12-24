@@ -19,8 +19,17 @@ def digest(tool, fields, media):
     return hashlib.sha256(json.dumps([tool, fields, hashes], sort_keys=True).encode()).hexdigest()
 
 
+def real(path):
+    """The one name of the ledger, so that every way to it takes the same lock."""
+    path = os.path.realpath(path)
+    # A hard link is a second name that cannot be followed back to the first.
+    if os.path.exists(path) and os.stat(path).st_nlink != 1:
+        raise ValueError("the ledger has more than one name; hard links are refused")
+    return path
+
+
 def connect(path):
-    db = sqlite3.connect(path, timeout=30)
+    db = sqlite3.connect(real(path), timeout=30)
     # The claim must be on disk before anything is sent.
     db.execute("PRAGMA synchronous = FULL")
     db.execute("CREATE TABLE IF NOT EXISTS posts (key TEXT PRIMARY KEY, digest TEXT NOT NULL,"
@@ -87,6 +96,7 @@ def own(path, key):
     if not KEY.fullmatch(key):
         raise ValueError("bad idempotency key")
     name = hashlib.sha256(key.encode()).hexdigest()
+    path = real(path)
     locks = f"{path}.locks"
     os.makedirs(locks, mode=0o700, exist_ok=True)
     # The file stays: removing it would let two processes lock different files.

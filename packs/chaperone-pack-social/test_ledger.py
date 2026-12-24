@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +39,23 @@ class Ledger(unittest.TestCase):
                 pass
             post.record({"state": "failed", "reason": "refused"})
         self.assertEqual(self.claim()["reason"], "refused")
+
+    def test_another_name_for_the_ledger_takes_the_same_lock(self):
+        alias = self.db.with_name("alias.db")
+        alias.symlink_to(self.db)
+        # Before the ledger exists, and after.
+        for _ in range(2):
+            with ledger.own(self.db, "k1") as post:
+                post.claim(self.content)
+                with self.assertRaises(ledger.Busy), ledger.own(alias, "k1"):
+                    pass
+
+    def test_a_hard_linked_ledger_is_refused(self):
+        self.claim()
+        os.link(self.db, self.db.with_name("hard.db"))
+        for name in ("publish.db", "hard.db"):
+            with self.assertRaises(ValueError), ledger.own(self.db.with_name(name), "k1"):
+                pass
 
     def test_the_claim_of_a_process_that_died_can_be_settled(self):
         script = ("import os, sys, ledger\n"

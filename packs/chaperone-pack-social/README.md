@@ -63,7 +63,12 @@ outcome, in the SQLite file the server is given. The key is committed before
 anything is sent. The same key with other contents is refused. An operator who
 has checked the network settles an unknown key. A key is locked from before its
 claim until its outcome is recorded, so one still being sent cannot be settled or
-taken; the lock ends with the process that holds it:
+taken; the lock ends with the process that holds it.
+
+The lock sits beside the ledger's real path, so a symbolic link to it takes the
+same one, and a hard-linked ledger is refused. Keep the ledger on a local disk,
+reached by one mount: `flock` over a network share, or two mounts of one folder,
+is not covered. Do not move or replace the file while a server is running.
 
 ```sh
 python3 ledger.py --db publish.db settle KEY published --remote-id ID
@@ -73,8 +78,9 @@ python3 ledger.py --db publish.db settle KEY failed
 ## Receipts
 
 A v2 receipt holds the tool name, hashes, the attempt id and the outcome. It
-holds no remote id or URL, and `wrap-mcp` does not return the attempt id. Keep
-`remote_id` and `url` from the result.
+holds no remote id or URL. Keep `remote_id` and `url` from the result.
+[#41](https://github.com/rodriveracom/chaperone/pull/41), not yet merged, adds
+the attempt id to the result of a `wrap-mcp` call.
 
 ## Approval
 
@@ -85,20 +91,26 @@ there is none. The pack ships no `allow-write` policy for publishing.
 done by loosening the policy.** The Architect's ruling is that Chaperone itself
 verifies the operator's approval of the exact post before it runs. Proposed:
 
-- The operator signs a statement naming the idempotency key, the tool, the
-  account, the ledger's content digest (fields and media contents) and a
-  `not_before` and `not_after` time.
-- Chaperone checks the signature against a public key the operator configured,
-  rebuilds the digest from the call it is about to run, checks the time, and
-  only then treats the call as approved. Anything else is denied.
-- One approval runs one claim: the ledger's key is the single use.
-- The signing key must need the operator to be present. A key an agent on the
-  same machine can use approves nothing.
-- The receipt records that the call was approved this way, and by which
-  statement.
+- The operator signs a statement naming the tool, the idempotency key, a
+  `not_before` and `not_after` time and Chaperone's own canonical
+  `input_sha256`. Chaperone need not know this pack's ledger.
+- Each media file's SHA-256 is a call argument, so the input hash covers the
+  contents. The pack refuses a file that differs, as it reads it for upload.
+- Chaperone verifies with `/usr/bin/ssh-keygen -Y verify`, namespace
+  `chaperone-approval`: no crate, no hand-rolled signature code, no HMAC.
+- Chaperone consumes the approval, under a lock, before it dispatches. The
+  ledger is not the only single use.
+- Policy stays `confirm` and names the signers file and a folder of statements.
+  A missing, bad or used statement denies.
+- The signers file and the policy must not be writable by the agent's user.
+  Otherwise that user can simply write `allow-write`.
+- The signing key must need the operator to be present. A FIDO `sk` key is the
+  candidate; whether verification enforces a touch is not yet tested.
+- Recording the approval in the receipt changes the v2 contract, which needs the
+  Architect.
 
-This needs a change in Chaperone's core. A short-lived OpenPassword grant bound
-to the same digest is the other form the ruling allows.
+`chaperone-maintainer` owns the core change. A short-lived OpenPassword grant
+bound to the same digest is the other form the ruling allows.
 
 ## Open
 
