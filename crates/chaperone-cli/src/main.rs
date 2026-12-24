@@ -2,6 +2,7 @@ mod gate;
 mod mcp;
 mod queue;
 mod run;
+mod skill;
 mod wrap;
 
 use std::io::{Read, Write};
@@ -21,6 +22,7 @@ const USAGE: &str = "usage:
                  [--timeout SECONDS] -- <mcp server command>
   chaperone mcp-to-cli --out DIR [--name NAME] [--policy FILE]
                        [--receipts FILE] -- <mcp server command>
+  chaperone wrap-skill SKILL_DIR --out DIR [--name NAME] [--policy FILE]
   chaperone gate [--policy FILE] [--receipts FILE]
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
@@ -49,6 +51,7 @@ fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["run", rest @ ..] => return run::run(rest, USAGE),
+        ["wrap-skill", rest @ ..] => skill::wrap(rest, USAGE)?,
         ["gate", rest @ ..] => gate::run(rest, USAGE)?,
         ["call", rest @ ..] => return mcp::call(rest, USAGE),
         ["mcp-to-cli", rest @ ..] => mcp::compile(rest, USAGE)?,

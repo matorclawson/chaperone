@@ -56,6 +56,27 @@ proxy's. Know these:
   give secrets some other way.
 - Arguments are checked by the server, not by the script.
 
+## A skill's scripts behind the gate
+
+```sh
+chaperone wrap-skill ./mail-skill --out ./mail-gated --policy chaperone.yaml
+./mail-gated/skill send.sh "a@example.com"
+```
+
+The skill is only read. `--out` must be a new directory; it gets a command and a
+`SKILL.md`. Each executable file directly in `scripts/` runs through
+`chaperone run` as the tool `<name>_<file>`, where the name is `--name` or the
+skill's folder. Links, and names beyond letters, digits, `_ . -`, are refused.
+Know these:
+
+- This routes calls; it is not a sandbox. Running a script directly, or
+  following the original `SKILL.md`, skips the gate.
+- The scripts are run where they are, so a later change to one takes effect.
+  Run `wrap-skill` again after adding or renaming one.
+- There is no check of single arguments and no memory ceiling. The limits of
+  `chaperone run` apply: no standard input, and a timeout ends the script but
+  not necessarily what it started.
+
 ## Secrets from OpenPassword
 
 A wrapped server inherits Chaperone's environment, so no plugin is needed: let

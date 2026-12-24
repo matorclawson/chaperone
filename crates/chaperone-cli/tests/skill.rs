@@ -1,0 +1,120 @@
+//! `chaperone wrap-skill`, end to end.
+
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("chaperone-{}-skill-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("it's a skill/scripts")).unwrap();
+        fs::write(
+            dir.join("chaperone.yaml"),
+            "version: 1\ntools:\n  mail_say.sh:\n    mode: allow-write\n  mail_drop.sh:\n    mode: deny\n",
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn script(&self, name: &str, body: &str, mode: u32) {
+        let path = self.0.join("it's a skill/scripts").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn wrap(&self, out: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["wrap-skill", "it's a skill", "--name", "mail", "--policy"])
+            .args(["chaperone.yaml", "--out"])
+            .arg(out)
+            .current_dir(&self.0)
+            .env("HOME", &self.0)
+            .output()
+            .unwrap()
+    }
+
+    fn call(&self, args: &[&str]) -> Output {
+        Command::new(self.0.join("out/skill"))
+            .args(args)
+            // Not where it was wrapped from.
+            .current_dir("/")
+            .env("HOME", &self.0)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_script_is_run_through_the_gate_with_its_arguments_unchanged() {
+    let dir = Dir::new("run");
+    dir.script(
+        "say.sh",
+        "printf '<%s>' \"$@\"; echo password=hunter2; exit 3",
+        0o755,
+    );
+    dir.script("drop.sh", "touch \"$HOME/dropped\"", 0o755);
+    dir.script("notes.txt", "", 0o644);
+    let made = dir.wrap(Path::new("out"));
+    assert!(made.status.success(), "{:?}", made);
+    let guide = fs::read_to_string(dir.0.join("out/SKILL.md")).unwrap();
+    assert!(guide.contains("`mail_say.sh`") && !guide.contains("notes"));
+
+    let out = dir.call(&["say.sh", "", "a b", "-n", "'\"$HOME`;\n", "é"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        stdout.starts_with("<><a b><-n><'\"$HOME`;\n><é>"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("hunter2"), "{stdout}");
+
+    assert_eq!(dir.call(&["drop.sh"]).status.code(), Some(126));
+    assert!(!dir.0.join("dropped").exists());
+    assert_eq!(dir.call(&["notes.txt"]).status.code(), Some(2));
+    assert_eq!(dir.call(&[]).status.code(), Some(2));
+}
+
+#[test]
+fn nothing_is_written_over_or_left_behind() {
+    let dir = Dir::new("refused");
+    let refused = |out: &str| {
+        let made = dir.wrap(Path::new(out));
+        assert_eq!(made.status.code(), Some(2), "{made:?}");
+    };
+    // No scripts yet.
+    refused("out");
+    dir.script("say.sh", "true", 0o755);
+    fs::create_dir(dir.0.join("out")).unwrap();
+    fs::write(dir.0.join("out/SKILL.md"), "mine").unwrap();
+    refused("out");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("out/SKILL.md")).unwrap(),
+        "mine"
+    );
+    assert!(!dir.0.join("out/skill").exists());
+    symlink(dir.0.join("elsewhere"), dir.0.join("link")).unwrap();
+    refused("link");
+    assert!(!dir.0.join("elsewhere").exists());
+    refused("it's a skill/out");
+    refused("it's a skill/scripts/out");
+
+    for bad in ["x`y.sh", "a b.sh", "-n.sh", "x\ny.sh"] {
+        dir.script(bad, "true", 0o755);
+        refused("new");
+        fs::remove_file(dir.0.join("it's a skill/scripts").join(bad)).unwrap();
+    }
+    symlink("/bin/ls", dir.0.join("it's a skill/scripts/ls")).unwrap();
+    refused("new");
+    assert!(!dir.0.join("new").exists());
+}
