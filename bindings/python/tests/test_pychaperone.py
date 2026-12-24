@@ -83,6 +83,21 @@ class Bindings(unittest.TestCase):
                 with self.assertRaises(pychaperone.ToolError):
                     odd(n)
             self.assertEqual(odd(3), "fine")
+
+            # Deeper than the gate reads, either way, does not stop it.
+            deep = "x"
+            for _ in range(80):
+                deep = [deep]
+
+            @pychaperone.harden("send", policy=policy, receipts=log)
+            def nest(value=None):
+                return deep
+
+            with self.assertRaises(pychaperone.ChaperoneError):
+                nest(deep)
+            with self.assertRaises(pychaperone.ToolError):
+                nest(1)
+            self.assertEqual(odd(3), "fine")
             self.assertNotIn("hunter2", log.read_text())
             self.assertGreater(pychaperone.verify_receipts(log).count, 0)
 
