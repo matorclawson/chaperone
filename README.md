@@ -180,7 +180,8 @@ against a real Keychain item here.
   machine syncs were slower and these figures were often exceeded.
 - A receipt chain detects edits inside the log. Detecting a cut-off tail or a
   full rewrite needs the head hash kept somewhere else.
-- `--receipts-v2`, on `wrap-mcp`, `run` and `gate`, writes the proposed v2
+- `--receipts-v2`, on `wrap-mcp`, `run`, `call` and `gate` (and on `mcp-to-cli`
+  and `wrap-skill`, for the calls their commands make), writes the proposed v2
   receipts, which name each
   attempt and record calls left unanswered as uncertain. It is off by default,
   and a log holds one version. `run` records a command that could not be started as
