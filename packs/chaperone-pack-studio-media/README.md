@@ -66,7 +66,14 @@ openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
   ends without replying, and the v2 receipt says `uncertain`. Start it again;
   do not repeat the call without checking with the provider. Calls still
   waiting then are recorded as uncertain too.
-- An HTTP error status is a `tool-error`. The provider may still have charged.
+- Once a provider has accepted a request, any later failure is `uncertain` too:
+  an oversized or unreadable answer, a failed download or a failed write. So is
+  an HTTP 408 or 5xx answer to a sent request. The server's stderr says which,
+  with the Speechmatics job id where there is one. Check the provider's history
+  or usage page before repeating.
+- Any other HTTP error status is a `tool-error`.
+- Outputs and the folders made for them are readable by you alone (modes 0600
+  and 0700, less your umask). Existing folders keep their modes.
 - This keeps keys out of files, results and the model's context. It does not
   stop a process run by you from reading the Keychain or calling a provider
   directly.

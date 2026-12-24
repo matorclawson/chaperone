@@ -46,6 +46,10 @@ class Uncertain(Exception):
     """A request may have reached the provider and no answer came back."""
 
 
+# Set once a provider has accepted a request of the current call.
+ACCEPTED = False
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     # urllib would carry the key to wherever a redirect points.
     def redirect_request(self, *args, **kwargs):
@@ -61,6 +65,7 @@ def never_sent(reason):
 
 def send(method, url, headers=None, body=None):
     """One request. Returns the response body."""
+    global ACCEPTED
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     host = urllib.parse.urlsplit(url).hostname
     try:
@@ -72,6 +77,9 @@ def send(method, url, headers=None, body=None):
             complete = framed and (response.chunked or not response.length)
     except urllib.error.HTTPError as error:
         # The provider's text is not passed on: it can repeat the request.
+        # A timeout or server error does not say the work was not done.
+        if method != "GET" and (error.code == 408 or error.code >= 500):
+            raise Uncertain(f"{host} answered HTTP {error.code}") from None
         raise Refused(f"{host} answered HTTP {error.code}") from None
     except urllib.error.URLError as error:
         if method == "GET" or never_sent(error.reason):
@@ -81,6 +89,7 @@ def send(method, url, headers=None, body=None):
         if method == "GET":
             raise Refused(f"no answer from {host}") from None
         raise Uncertain(f"no answer from {host}") from None
+    ACCEPTED = ACCEPTED or method != "GET"
     if len(data) > MAX_RESPONSE:
         raise Refused(f"the response from {host} is too large")
     if not complete:
@@ -130,7 +139,7 @@ def under_root(name, create=False):
             for part in path.parts[:-1]:
                 if create:
                     with contextlib.suppress(FileExistsError):
-                        os.mkdir(part, dir_fd=folder)
+                        os.mkdir(part, 0o700, dir_fd=folder)
                 parent, folder = folder, os.open(part, flags, dir_fd=folder)
                 os.close(parent)
         except OSError:
@@ -365,6 +374,22 @@ def check(args, required, optional):
 
 
 def call(name, args):
+    global ACCEPTED
+    ACCEPTED = False
+    try:
+        return produce(name, args)
+    except Uncertain:
+        raise
+    except Exception as error:
+        if not ACCEPTED:
+            raise
+        # The provider may have done and charged for the work, whatever failed
+        # afterwards: a bad answer, a download, the write to disk.
+        why = str(error) if isinstance(error, Refused) else type(error).__name__
+        raise Uncertain(f"{why}, after the provider accepted the request") from None
+
+
+def produce(name, args):
     if name not in TOOLS:
         raise Refused("unknown tool")
     handler, _, required, optional = TOOLS[name]
@@ -373,7 +398,7 @@ def call(name, args):
         # Claim the file before paying for its contents; nothing is overwritten.
         try:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            out = os.fdopen(os.open(leaf, flags, 0o644, dir_fd=folder), "wb")
+            out = os.fdopen(os.open(leaf, flags, 0o600, dir_fd=folder), "wb")
         except OSError:
             raise Refused("cannot create the output file; it must not exist yet") from None
         done = False

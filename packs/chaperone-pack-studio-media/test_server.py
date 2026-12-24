@@ -49,6 +49,18 @@ class Root(unittest.TestCase):
 
 
 class Media(Root):
+    def accepted(self, name, **args):
+        """A call whose first request the provider took."""
+        fake = server.send
+
+        def send(method, url, headers=None, body=None):
+            answer = fake(method, url, headers, body)
+            server.ACCEPTED = server.ACCEPTED or method != "GET"
+            return answer
+
+        with mock.patch.object(server, "send", send):
+            return self.tool(name, **args)
+
     def providers(self, *answers):
         queue = list(answers)
 
@@ -105,8 +117,8 @@ class Media(Root):
     def test_recraft_link_elsewhere_is_not_followed(self):
         (self.root / "a.png").write_bytes(b"png")
         self.providers(b'{"image":{"url":"https://recraft.ai.example.com/x"}}')
-        failed, _ = self.tool("recraft_vectorize", image="a.png", out="a.svg")
-        self.assertTrue(failed)
+        with self.assertRaises(server.Uncertain):
+            self.accepted("recraft_vectorize", image="a.png", out="a.svg")
         self.assertEqual(len(self.sent), 1)
         self.assertFalse((self.root / "a.svg").exists())
 
@@ -151,6 +163,35 @@ class Media(Root):
             self.assertNotIn(KEY, text)
             self.assertFalse((self.root / "a.mp3").exists())
 
+    def test_a_failure_after_acceptance_is_uncertain(self):
+        (self.root / "a.png").write_bytes(b"png")
+        link = b'{"image":{"url":"https://img.recraft.ai/x"}}'
+        for tool, args, answers in (
+            ("nanobanana_image", {"prompt": "x"}, [b"not json"]),
+            ("elevenlabs_sound", {"text": "x"}, [b""]),
+            ("recraft_vectorize", {"image": "a.png"}, [link, server.Refused("HTTP 404")]),
+        ):
+            self.providers(*answers)
+            with self.assertRaises(server.Uncertain, msg=tool):
+                self.accepted(tool, out="o.bin", **args)
+            self.assertFalse((self.root / "o.bin").exists())
+        self.providers(b"audio")
+        full = mock.MagicMock(**{"write.side_effect": OSError()})
+        with mock.patch.object(server.os, "fdopen", return_value=full):
+            with self.assertRaises(server.Uncertain):
+                self.accepted("elevenlabs_sound", text="x", out="w.mp3")
+
+    def test_an_oversized_answer_is_uncertain_and_output_is_private(self):
+        ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\naudio"
+        with mock.patch.object(server, "MAX_RESPONSE", 4):
+            server.ACCEPTED = False
+            with self.assertRaises(server.Refused):
+                self.answered("POST", ok)
+            self.assertTrue(server.ACCEPTED)
+        self.providers(b"audio")
+        self.tool("elevenlabs_sound", text="x", out="ep/a.mp3")
+        self.assertEqual((self.root / "ep/a.mp3").stat().st_mode & 0o077, 0)
+
     def test_transport_errors_say_whether_the_request_may_have_left(self):
         refused = urllib.error.URLError(ConnectionRefusedError())
         for raised, method, expected in (
@@ -159,6 +200,7 @@ class Media(Root):
             (TimeoutError(), "POST", server.Uncertain),
             (TimeoutError(), "GET", server.Refused),
             (urllib.error.HTTPError("u", 302, KEY, {}, io.BytesIO()), "POST", server.Refused),
+            (urllib.error.HTTPError("u", 504, KEY, {}, io.BytesIO()), "POST", server.Uncertain),
         ):
             with mock.patch.object(server.OPENER, "open", side_effect=raised):
                 with self.assertRaises(expected):
