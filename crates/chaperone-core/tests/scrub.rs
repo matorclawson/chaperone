@@ -1,4 +1,4 @@
-use chaperone_core::scrub::{redact, redact_allowing, scrub, TRUNCATION_MARKER};
+use chaperone_core::scrub::{redact, redact_allowing, scrub, UrlHosts, TRUNCATION_MARKER};
 
 /// Joined at run time so that no scanner sees a credential in the source.
 fn fake(prefix: &str) -> String {
@@ -111,7 +111,10 @@ fn redaction_happens_before_truncation() {
 
 #[test]
 fn a_listed_host_keeps_only_its_random_looking_query() {
-    let hosts = ["cdn.example.com".to_string()];
+    let hosts = UrlHosts {
+        signed_query: vec!["cdn.example.com".to_string()],
+        path: Vec::new(),
+    };
     let random = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAcFiLoRu";
     let kept = |text: String| assert_eq!(redact_allowing(&text, &hosts), text);
     let cut = |text: String| {
@@ -120,7 +123,10 @@ fn a_listed_host_keeps_only_its_random_looking_query() {
     };
     let signed = format!("https://cdn.example.com/a.png?sig={random}&w=8");
     assert!(redact(&signed).contains("[REDACTED:"));
-    assert_eq!(redact_allowing(&signed, &[]), redact(&signed));
+    assert_eq!(
+        redact_allowing(&signed, &UrlHosts::default()),
+        redact(&signed)
+    );
     kept(signed.clone());
     kept(format!("see ({signed}) and \"{signed}\""));
     // The host must be exactly the one listed, over https.
@@ -156,5 +162,33 @@ fn a_listed_host_keeps_only_its_random_looking_query() {
         "card=4111111111111111",
     ] {
         cut(format!("https://cdn.example.com/a?{secret}"));
+    }
+}
+
+#[test]
+fn a_listed_host_keeps_only_its_random_looking_path() {
+    let hosts = UrlHosts {
+        signed_query: Vec::new(),
+        path: vec!["www.instagram.com".to_string()],
+    };
+    let link = "https://www.instagram.com/reel/DEaB3xYz9Qk/";
+    assert!(redact(link).contains("[REDACTED:"));
+    assert_eq!(redact_allowing(link, &hosts), link);
+    let random = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAcFiLoRu";
+    for text in [
+        format!("http://www.instagram.com/{random}"),
+        format!("https://instagram.com/{random}"),
+        format!("https://www.instagram.com.evil.example/{random}"),
+        format!("https://user@www.instagram.com/{random}"),
+        format!("https://evil.example/?u=https://www.instagram.com/{random}"),
+        // The query and the fragment are not the path.
+        format!("https://www.instagram.com/p?k={random}"),
+        format!("https://www.instagram.com/p#{random}"),
+        // Other rules still apply inside a path.
+        "https://www.instagram.com/token=hunter2".to_string(),
+        "https://www.instagram.com/ghp_abcdefghijklmnop".to_string(),
+    ] {
+        let out = redact_allowing(&text, &hosts);
+        assert!(out.contains("[REDACTED:"), "{out}");
     }
 }

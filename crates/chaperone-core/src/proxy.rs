@@ -13,6 +13,7 @@ use crate::card::Approval;
 use crate::policy::{Decision, Mode, Policy};
 use crate::receipt::{new_attempt_id, Event, Outcome, ReceiptWriter, Step};
 use crate::scrub;
+use crate::scrub::UrlHosts;
 use crate::value::Json;
 
 /// Client methods that are passed through without a tool decision.
@@ -168,7 +169,7 @@ fn is_base64(s: &str) -> bool {
 /// Redacts every string. With `by_key`, a value under a telling key such as
 /// `password` is replaced whole, whatever it looks like. Media is withheld
 /// unless the operator asked for it to pass unscanned.
-fn clean(value: &mut Json, by_key: bool, pass_media: bool, hosts: &[String]) {
+fn clean(value: &mut Json, by_key: bool, pass_media: bool, hosts: &UrlHosts) {
     if matches!(value, Json::Object(m) if is_media(m)) && !pass_media {
         *value = Json::object([
             ("type", Json::str("text")),
@@ -212,7 +213,7 @@ fn clean_list(body: &mut Json, pass_media: bool) {
         Json::Object(members) => members.remove("nextCursor"),
         _ => None,
     };
-    clean(body, false, pass_media, &[]);
+    clean(body, false, pass_media, &UrlHosts::default());
     if let (Json::Object(members), Some(cursor @ Json::String(_))) = (body, cursor) {
         members.insert("nextCursor".into(), cursor);
     }
@@ -220,7 +221,7 @@ fn clean_list(body: &mut Json, pass_media: bool) {
 
 /// A tool result of at most `max` encoded bytes holding as much of `body` as
 /// fits, or `None` when not even the wrapper does.
-fn truncated(body: &Json, failed: bool, max: usize, hosts: &[String]) -> Option<Json> {
+fn truncated(body: &Json, failed: bool, max: usize, hosts: &UrlHosts) -> Option<Json> {
     let full = body.encode();
     let mut budget = max;
     loop {
@@ -649,7 +650,7 @@ impl<A: Approver> Gate<A> {
             }
             None if SERVER_NOTIFICATIONS.contains(&method.as_str()) => {
                 if let Some(mut params) = message.remove("params") {
-                    clean(&mut params, false, self.pass_media, &[]);
+                    clean(&mut params, false, self.pass_media, &UrlHosts::default());
                     out.insert("params".into(), params);
                 }
             }
@@ -690,13 +691,19 @@ impl<A: Approver> Gate<A> {
         };
         // Only a tool's own result can be excepted, not a protocol error.
         let hosts = match &pending.call {
-            Some(call) if field == "result" => self.policy.for_tool(&call.tool).signed_url_hosts,
-            _ => Vec::new(),
+            Some(call) if field == "result" => {
+                let rule = self.policy.for_tool(&call.tool);
+                UrlHosts {
+                    signed_query: rule.signed_url_hosts,
+                    path: rule.allowed_url_path_hosts,
+                }
+            }
+            _ => UrlHosts::default(),
         };
         match pending.method.as_str() {
             "tools/call" | "resources/read" => clean(&mut body, true, self.pass_media, &hosts),
             method if method.ends_with("/list") => clean_list(&mut body, self.pass_media),
-            _ => clean(&mut body, false, self.pass_media, &[]),
+            _ => clean(&mut body, false, self.pass_media, &UrlHosts::default()),
         }
 
         let mut size = body.encode().len();

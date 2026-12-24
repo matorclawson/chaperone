@@ -94,6 +94,9 @@ pub struct ToolPolicy {
     /// Hosts whose signed `https` links the tool may return unbroken. Empty
     /// unless the operator names them.
     pub signed_url_hosts: Vec<String>,
+    /// Hosts whose `https` URL paths the tool may return unbroken, such as
+    /// permalinks. Empty unless the operator names them.
+    pub allowed_url_path_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +149,7 @@ fn size(line: usize, s: &str) -> Result<usize, PolicyError> {
 
 /// A comma-separated list of host names, each to be matched exactly: no
 /// wildcard, scheme, port or path.
-fn hosts(line: usize, s: &str) -> Result<Vec<String>, PolicyError> {
+fn hosts(line: usize, key: &str, s: &str) -> Result<Vec<String>, PolicyError> {
     let label = |l: &str| {
         !l.is_empty()
             && !l.starts_with('-')
@@ -160,7 +163,7 @@ fn hosts(line: usize, s: &str) -> Result<Vec<String>, PolicyError> {
             if host.len() <= 253 && host.contains('.') && host.split('.').all(label) {
                 Ok(host.to_string())
             } else {
-                err(line, "signed_url_hosts takes lowercase host names")
+                err(line, format!("{key} takes lowercase host names"))
             }
         })
         .collect()
@@ -173,6 +176,7 @@ struct PendingTool {
     effect: Option<Effect>,
     max_output_bytes: Option<usize>,
     signed_url_hosts: Option<Vec<String>>,
+    allowed_url_path_hosts: Option<Vec<String>>,
 }
 
 impl Policy {
@@ -309,7 +313,11 @@ impl Policy {
                         }
                         "max_output_bytes" => entry.max_output_bytes.replace(size(n, v)?).is_some(),
                         "signed_url_hosts" => {
-                            entry.signed_url_hosts.replace(hosts(n, v)?).is_some()
+                            entry.signed_url_hosts.replace(hosts(n, key, v)?).is_some()
+                        }
+                        "allowed_url_path_hosts" => {
+                            let listed = hosts(n, key, v)?;
+                            entry.allowed_url_path_hosts.replace(listed).is_some()
                         }
                         _ => return err(n, format!("unknown tool setting `{key}`")),
                     };
@@ -347,6 +355,7 @@ impl Policy {
                     effect: p.effect.unwrap_or(Effect::Unknown),
                     max_output_bytes,
                     signed_url_hosts: p.signed_url_hosts.unwrap_or_default(),
+                    allowed_url_path_hosts: p.allowed_url_path_hosts.unwrap_or_default(),
                 },
             );
         }
@@ -369,6 +378,7 @@ impl Policy {
             effect: Effect::Unknown,
             max_output_bytes: self.max_output_bytes,
             signed_url_hosts: Vec::new(),
+            allowed_url_path_hosts: Vec::new(),
         })
     }
 
