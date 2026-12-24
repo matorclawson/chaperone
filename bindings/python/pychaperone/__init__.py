@@ -84,10 +84,21 @@ def verify_receipts(path: str, *, binary: Optional[str] = None) -> Head:
     return Head(int(found[1]), found[2])
 
 
+def _deeper(value: object, levels: int) -> bool:
+    """Whether `value` nests further than the gate reads."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if not isinstance(value, list):
+        return False
+    return levels == 0 or any(_deeper(item, levels - 1) for item in value)
+
+
 def _line(message: dict) -> bytes:
     """One message as the gate reads it. Raises TypeError or ValueError for
     what it could not read, before anything is sent."""
     line = json.dumps(message, allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
+    if _deeper(json.loads(line), 60):
+        raise ValueError("nested too deeply")
     if len(line) > 16 * 1024 * 1024:
         raise ValueError("more than 16 MiB")
     return line

@@ -27,4 +27,20 @@ values, so a tuple comes back as a list. An interrupted call is recorded as a
 tool error, though it may have taken effect. Redacting by field name can change a value's type. Async
 and generator functions are refused. Approval prompts need a terminal.
 
-Not here yet: `harden` in `chaperone.js`. Neither package is published.
+`chaperone.js` has it too. The wrapper is always async:
+
+```js
+const sendEmail = harden(async function send_email(to, subject, body) {},
+  { policy: "chaperone.yaml" });
+await sendEmail("a@example.com", "hi", "text");
+```
+
+What is approved is the list of arguments passed. A default that the function
+fills in itself is **not** part of it, so pass every value that matters. `this`
+is not part of it either. Arguments must be plain JSON values (no `undefined`,
+`Date` or class instances); in a return value, `undefined` properties are left
+out and returning nothing gives `null`. Generator functions are refused.
+The TypeScript result type is `JsonValue`, not the function's own, because
+redaction can change the type of any part.
+
+Neither package is published.
