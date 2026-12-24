@@ -2,8 +2,8 @@
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
 ledger that makes a repeated call safe. **Of the operations,
-only `youtube_upload`, `youtube_thumbnail`, `youtube_caption`, `publish_status`
-and `publish_close` exist.** They have run against a faked network only:
+the
+YouTube ones, `publish_status` and `publish_close` exist.** They have run against a faked network only:
 nothing has been published with it.
 
 ## Run
@@ -29,7 +29,7 @@ An MCP server over stdio, run as
 | Tool | Fields, besides `account` and `idempotency_key` |
 | --- | --- |
 | `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
-| `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
+| `youtube_update` | `video_id`, at least one of `title`, `description`, `privacy`, `tags` |
 | `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
 | `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
 | `youtube_playlist_add` | `video_id`, `playlist_id` |
@@ -47,6 +47,12 @@ An MCP server over stdio, run as
   has its last block held back and is left `unknown`: Google's resumable upload
   guide does not say that an incomplete upload creates no video.
 - Scheduling stays with the caller.
+
+`youtube_update` reads the video and sends back what it does not change, since
+YouTube clears or resets what an update leaves out. A change made elsewhere
+between that read and the write is overwritten. Making a video public or
+unlisted drops its scheduled time. The refresh token needs the
+`youtube.force-ssl` scope for everything but uploading.
 
 **Length limit under `confirm`.** Chaperone shows the whole call for approval
 and denies one it cannot show in 2000 characters, the tool name and every field

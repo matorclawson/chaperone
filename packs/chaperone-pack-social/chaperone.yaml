@@ -14,6 +14,10 @@ tools:
     mode: confirm
   youtube_caption:
     mode: confirm
+  youtube_update:
+    mode: confirm
+  youtube_playlist_add:
+    mode: confirm
   # Publishes nothing: it can only stop an unused key from ever publishing.
   publish_close:
     mode: allow-write

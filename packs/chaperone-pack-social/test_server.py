@@ -235,6 +235,79 @@ class Assets(Root):
         self.assertEqual(self.sent, [])
 
 
+class Changes(Root):
+    VIDEO_ID = "dQw4w9WgXcQ"
+    NOW = {
+        "snippet": {"title": "Old", "categoryId": "27", "description": "Keep",
+                    "tags": ["a"], "defaultAudioLanguage": "en-GB", "channelId": "c"},
+        "status": {"privacyStatus": "private", "embeddable": True, "license": "youtube",
+                   "publicStatsViewable": True, "publishAt": "2027-01-01T00:00:00Z",
+                   "uploadStatus": "processed"},
+    }
+
+    def network(self, now=None, answer=({}, b'{"id":"item-id-0001"}')):
+        self.sent = []
+        found = json.dumps({"items": [now or self.NOW]}).encode()
+
+        def send(method, url, headers, body):
+            if url == server.TOKEN:
+                return {}, b'{"access_token":"t"}'
+            self.sent.append((method, url, body))
+            if method == "GET":
+                return {}, found
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        patch = mock.patch.object(server, "send", send)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def change(self, key, **changes):
+        return server.call("youtube_update", {"account": "prof-rod", "idempotency_key": key,
+                                              "video_id": self.VIDEO_ID, **changes})[0]
+
+    def test_making_public_keeps_the_settings_and_leaves_the_text(self):
+        self.network()
+        self.assertEqual(self.change("u1", privacy="public")["state"], "published")
+        method, url, body = self.sent[-1]
+        self.assertEqual((method, url), ("PUT", f"{server.VIDEOS}?part=status"))
+        self.assertEqual(json.loads(body), {"id": self.VIDEO_ID, "status": {
+            "privacyStatus": "public", "embeddable": True, "license": "youtube",
+            "publicStatsViewable": True}})
+
+    def test_new_text_keeps_the_rest_of_the_snippet(self):
+        self.network()
+        self.change("u2", title="New")
+        _, url, body = self.sent[-1]
+        self.assertTrue(url.endswith("?part=snippet"))
+        self.assertEqual(json.loads(body)["snippet"], {
+            "title": "New", "categoryId": "27", "description": "Keep", "tags": ["a"],
+            "defaultAudioLanguage": "en-GB"})
+
+    def test_an_unreadable_video_is_not_written(self):
+        for now, changes in (
+            ({"snippet": {}, "status": {}}, {"title": "New"}),
+            ({"snippet": {}, "status": {"privacyStatus": "private"}}, {"privacy": "public"}),
+        ):
+            self.network(now)
+            self.assertEqual(self.change("u3", **changes)["state"], "not_started")
+            self.assertEqual([method for method, _, _ in self.sent], ["GET"])
+        self.assertEqual(self.change("u3")["state"], "not_started")
+
+    def test_a_playlist_add_is_sent_once(self):
+        self.network()
+        args = {"account": "prof-rod", "idempotency_key": "p1", "video_id": self.VIDEO_ID,
+                "playlist_id": "PL0123456789"}
+        first = server.call("youtube_playlist_add", args)
+        self.assertEqual(first[0]["remote_id"], "item-id-0001")
+        self.assertEqual(server.call("youtube_playlist_add", args), first)
+        self.assertEqual(len(self.sent), 1)
+        self.network(answer=TimeoutError())
+        with self.assertRaises(server.Uncertain):
+            server.call("youtube_playlist_add", dict(args, idempotency_key="p2"))
+
+
 class Wire(Root):
     """The hold-back against the real HTTP client, over loopback."""
 

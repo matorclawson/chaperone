@@ -28,6 +28,8 @@ CAPTIONS = "https://www.googleapis.com/upload/youtube/v3/captions"
 # YouTube's limit for a thumbnail, and ours for a caption track.
 MAX_THUMBNAIL = 2 * 1024 * 1024
 MAX_CAPTIONS = 4 * 1024 * 1024
+VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
+PLAYLIST_ITEMS = "https://www.googleapis.com/youtube/v3/playlistItems"
 SECURITY = "/usr/bin/security"
 TIMEOUT = 300
 SECRETS = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
@@ -222,6 +224,12 @@ THUMBNAIL_FIELDS = {name: TEXT for name in
 CAPTION_FIELDS = {name: TEXT for name in
                   ("account", "idempotency_key", "video_id", "captions_file",
                    "captions_sha256", "language", "name")}
+UPDATE_OPTIONAL = ("title", "description", "privacy", "tags")
+UPDATE_REQUIRED = ("account", "idempotency_key", "video_id")
+UPDATE_FIELDS = {name: UPLOAD_FIELDS[name] if name in UPLOAD_FIELDS else TEXT
+                 for name in (*UPDATE_REQUIRED, *UPDATE_OPTIONAL)}
+PLAYLIST_FIELDS = {name: TEXT for name in
+                   ("account", "idempotency_key", "video_id", "playlist_id")}
 
 
 def check_fields(args, fields, optional=()):
@@ -265,12 +273,12 @@ def whole(name, sha256, limit):
     return data
 
 
-def post_small(url, token, content_type, body):
+def post_small(url, token, content_type, body, method="POST"):
     """One request that changes a video. The answer, or why there is none."""
     headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type,
                "Content-Length": str(len(body))}
     try:
-        _, data = send("POST", url, headers, body)
+        _, data = send(method, url, headers, body)
         return json.loads(data)
     except urllib.error.HTTPError as error:
         if refusal(error):
@@ -403,6 +411,99 @@ def youtube_caption(args):
     return publish("youtube_caption", args, ("idempotency_key", "captions_file"), prepare)
 
 
+# What an update keeps. YouTube clears or resets what is left out of a part.
+SNIPPET = ("title", "categoryId", "description", "tags", "defaultLanguage",
+           "defaultAudioLanguage")
+STATUS = ("privacyStatus", "embeddable", "license", "publicStatsViewable",
+          "selfDeclaredMadeForKids", "containsSyntheticMedia")
+
+
+def current(token, video):
+    """The video's snippet and status as they are now."""
+    query = urllib.parse.urlencode({"part": "snippet,status", "id": video})
+    try:
+        _, data = send("GET", f"{VIDEOS}?{query}", {"Authorization": f"Bearer {token}"}, None)
+        item = json.loads(data)["items"][0]
+        return item["snippet"], item["status"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+        raise NotSent("cannot read the video") from None
+
+
+def merged(snippet, status, args):
+    """The parts to send: only those with a change, each with all it must keep."""
+    parts = {}
+    changes = {k: args[k] for k in ("title", "description", "tags") if k in args}
+    if changes:
+        if not snippet.get("title") or not snippet.get("categoryId"):
+            raise NotSent("the video's title or category could not be read")
+        parts["snippet"] = {**{k: snippet[k] for k in SNIPPET if k in snippet}, **changes}
+    if "privacy" in args:
+        if any(k not in status for k in ("embeddable", "license", "publicStatsViewable")):
+            raise NotSent("the video's settings could not be read")
+        kept = {k: status[k] for k in STATUS if k in status}
+        kept["privacyStatus"] = args["privacy"]
+        # A scheduled time belongs to a private video only.
+        if args["privacy"] == "private" and "publishAt" in status:
+            kept["publishAt"] = status["publishAt"]
+        parts["status"] = kept
+    return parts
+
+
+def youtube_update(args):
+    check_fields(args, UPDATE_FIELDS, UPDATE_OPTIONAL)
+    video = args["video_id"]
+    if not any(name in args for name in UPDATE_OPTIONAL):
+        raise NotSent("nothing to change")
+    if "title" in args and not 0 < len(args["title"]) <= 100:
+        raise NotSent("the title is empty or too long")
+    if len(args.get("description", "").encode()) > 5000:
+        raise NotSent("the description is too long")
+    if not all(isinstance(tag, str) for tag in args.get("tags", [])):
+        raise NotSent("tags must be text")
+    if "privacy" in args and args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
+        raise NotSent("unknown privacy")
+
+    def prepare(opened):
+        token = access_token(args["account"])
+        parts = merged(*current(token, video), args)
+        url = f"{VIDEOS}?part={','.join(parts)}"
+        body = json.dumps({"id": video, **parts}).encode()
+
+        def run():
+            post_small(url, token, "application/json; charset=UTF-8", body, "PUT")
+            return published(video, video)
+
+        return run
+
+    return publish("youtube_update", args, ("idempotency_key",), prepare)
+
+
+def youtube_playlist_add(args):
+    check_fields(args, PLAYLIST_FIELDS)
+    video = args["video_id"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,64}", args["playlist_id"]):
+        raise NotSent("playlist_id is not a playlist id")
+
+    def prepare(opened):
+        token = access_token(args["account"])
+        body = json.dumps({"snippet": {
+            "playlistId": args["playlist_id"],
+            "resourceId": {"kind": "youtube#video", "videoId": video},
+        }}).encode()
+
+        def run():
+            answer = post_small(f"{PLAYLIST_ITEMS}?part=snippet", token,
+                                "application/json; charset=UTF-8", body)
+            item = answer.get("id") if isinstance(answer, dict) else None
+            if not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_=.-]{6,128}", item):
+                raise Uncertain("the playlist answer has no id")
+            return published(item, video)
+
+        return run
+
+    return publish("youtube_playlist_add", args, ("idempotency_key",), prepare)
+
+
 def only_key(args):
     if (not isinstance(args, dict) or set(args) != {"idempotency_key"}
             or not isinstance(args["idempotency_key"], str)
@@ -432,6 +533,10 @@ TOOLS = {
                           list(THUMBNAIL_FIELDS)),
     "youtube_caption": (youtube_caption, "Add a caption track to a video.", CAPTION_FIELDS,
                         list(CAPTION_FIELDS)),
+    "youtube_update": (youtube_update, "Change a video's text or privacy.", UPDATE_FIELDS,
+                       list(UPDATE_REQUIRED)),
+    "youtube_playlist_add": (youtube_playlist_add, "Add a video to a playlist.",
+                             PLAYLIST_FIELDS, list(PLAYLIST_FIELDS)),
     "publish_status": (publish_status, "What the ledger holds for a key.",
                        {"idempotency_key": TEXT}, ["idempotency_key"]),
     "publish_close": (publish_close, "Give up a key so that it can never publish.",
