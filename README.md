@@ -53,6 +53,30 @@ proxy's. Know these:
   give secrets some other way.
 - Arguments are checked by the server, not by the script.
 
+## Secrets from OpenPassword
+
+A wrapped server inherits Chaperone's environment, so no plugin is needed: let
+[OpenPassword](https://openpassword.ai) start Chaperone, after its owner
+approves.
+
+```sh
+openpassword secret exec --agent my-agent --secret API_KEY=my-api-key \
+  --purpose "run the mail MCP server" -- \
+  chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server
+```
+
+- The server gets the value; the model does not. Redaction of results still
+  applies, and is heuristic: a server that echoes its secret may not be caught.
+- Waiting for approval is reported on stderr and leaves the MCP stream clean. A
+  client with a short start-up timeout may give up first. Without approval
+  within `--wait`, nothing starts.
+- The running server keeps the value after the grant expires or is revoked,
+  until it exits.
+- This is optional. Any other way of setting the environment works too.
+
+This rests on `openpassword secret exec` 0.5.11 passing stdin and stdout through,
+as its maintainer reports from the source. It has not been run end to end here.
+
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
