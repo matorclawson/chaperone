@@ -1,0 +1,27 @@
+# Unlisted tools are denied. These calls spend provider credits and write new
+# files under the media root; they run unattended, within the caps. Set a tool
+# to `confirm` to be asked, or `dry-run` to see it without running it.
+version: 1
+default: deny
+limits:
+  max_output_bytes: 8192
+  max_repeats: 2
+  max_calls: 30
+  window_seconds: 60
+tools:
+  elevenlabs_tts:
+    mode: allow-write
+  elevenlabs_sound:
+    mode: allow-write
+  rime_tts:
+    mode: allow-write
+  speechmatics_align:
+    mode: allow-write
+  recraft_image_to_image:
+    mode: allow-write
+  recraft_vectorize:
+    mode: allow-write
+  recraft_remove_background:
+    mode: allow-write
+  nanobanana_image:
+    mode: allow-write
