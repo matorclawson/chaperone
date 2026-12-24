@@ -87,12 +87,29 @@ class Upload(Root):
         self.assertEqual(self.upload(), first)
         self.assertEqual(self.sent, ["TOKEN", "POST", "PUT"])
 
-    def test_another_video_is_never_completed(self):
+    def test_another_video_or_an_empty_one_sends_nothing(self):
         self.network()
-        result = self.upload(video_sha256="0" * 64)
-        self.assertEqual(result["state"], "not_started")
-        self.assertLess(len(self.received), len(VIDEO))
+        (self.root / "media/empty.mp4").write_bytes(b"")
+        for changes in ({"video_sha256": "0" * 64}, {"video": "empty.mp4"},
+                        {"video": "empty.mp4", "video_sha256": hashlib.sha256(b"").hexdigest()}):
+            self.assertEqual(self.upload(**changes)["state"], "not_started", changes)
+        self.assertEqual(self.sent, [])
         self.assertEqual(self.state(), "not_started")
+
+    def test_a_video_changed_during_the_upload_is_unknown(self):
+        self.network()
+        fake = server.send
+
+        def change(method, url, headers, body):
+            if method == "PUT":
+                (self.root / "media/a.mp4").write_bytes(VIDEO[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", change):
+            with self.assertRaises(server.Uncertain):
+                self.upload()
+        self.assertLess(len(self.received), len(VIDEO))
+        self.assertEqual(self.state(), "unknown")
 
     def test_a_refusal_is_final(self):
         self.network(put=http(403))
@@ -159,7 +176,7 @@ class Wire(Root):
     def test_a_changed_file_never_arrives_whole(self):
         self.put(hashlib.sha256(VIDEO).hexdigest())
         self.assertEqual(self.body, VIDEO)
-        with self.assertRaises(server.NotSent):
+        with self.assertRaises(server.Uncertain):
             self.put("0" * 64)
         self.assertLess(len(self.body), len(VIDEO))
 

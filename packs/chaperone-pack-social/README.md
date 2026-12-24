@@ -41,8 +41,10 @@ An MCP server over stdio, run as
   list of paths.
 - `idempotency_key`: 1 to 128 of `A-Za-z0-9_.:-`, one for each post, target and
   revision. Store it before the first call.
-- `video_sha256` binds the approval to the contents. A file that differs is
-  refused before its last bytes are sent.
+- `video_sha256` binds the approval to the contents. An empty file or one that
+  differs is refused before anything is sent. One that changes during the upload
+  has its last block held back and is left `unknown`: Google's resumable upload
+  guide does not say that an incomplete upload creates no video.
 - Scheduling stays with the caller.
 
 **Length limit under `confirm`.** Chaperone shows the whole call for approval

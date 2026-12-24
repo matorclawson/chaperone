@@ -125,7 +125,8 @@ def media(name):
 class Checked:
     """A file to send that must still match its hash when the last bytes are due.
 
-    The last block is held back on a mismatch, so the upload is never complete.
+    The last block is held back if it changed since it was first checked. Part
+    has been sent by then, so the outcome is not known.
     """
 
     def __init__(self, file, size, sha256):
@@ -139,8 +140,20 @@ class Checked:
         self.hash.update(block)
         self.left -= len(block)
         if not block or (not self.left and self.hash.hexdigest() != self.sha256):
-            raise NotSent("the video is not the one that was approved")
+            raise Uncertain("the video changed during the upload")
         return block
+
+
+def approved(file, size, sha256):
+    """Refuses, before anything is sent, a file other than the approved one."""
+    if not size:
+        raise NotSent("the video is empty")
+    found = hashlib.sha256()
+    while block := file.read(1024 * 1024):
+        found.update(block)
+    if found.hexdigest() != sha256:
+        raise NotSent("the video is not the one that was approved")
+    file.seek(0)
 
 
 def upload(token, args, file, size):
@@ -243,6 +256,7 @@ def youtube_upload(args):
                 if held["state"] == "not_started":
                     # Everything that can fail without publishing comes first.
                     file, size = opened.enter_context(media(args["video"]))
+                    approved(file, size, args["video_sha256"])
                     token = access_token(args["account"])
                 held = post.claim(content)
                 if held is not None:
