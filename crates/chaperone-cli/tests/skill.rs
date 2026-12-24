@@ -118,3 +118,69 @@ fn nothing_is_written_over_or_left_behind() {
     refused("new");
     assert!(!dir.0.join("new").exists());
 }
+
+#[test]
+fn approval_caps_and_receipts_hold_through_the_command() {
+    let dir = Dir::new("caps");
+    dir.script("say.sh", "true", 0o755);
+    dir.script("ask.sh", "touch \"$HOME/asked\"", 0o755);
+    fs::write(
+        dir.0.join("chaperone.yaml"),
+        "version: 1\ntools:\n  mail_say.sh:\n    mode: allow-write\n  mail_ask.sh:\n    mode: confirm\n",
+    )
+    .unwrap();
+    assert!(dir.wrap(Path::new("out")).status.success());
+
+    // A new session has no terminal to ask at.
+    let asked = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])",
+        ])
+        .arg(dir.0.join("out/skill"))
+        .arg("ask.sh")
+        .env("HOME", &dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(asked.status.code(), Some(126), "{asked:?}");
+    assert!(!dir.0.join("asked").exists());
+
+    for _ in 0..3 {
+        assert_eq!(dir.call(&["say.sh", "same"]).status.code(), Some(0));
+    }
+    let out = dir.call(&["say.sh", "same"]);
+    assert_eq!(out.status.code(), Some(126), "{out:?}");
+
+    let logs = dir.0.join(if cfg!(target_os = "macos") {
+        "Library/Logs/ac.zeo/chaperone"
+    } else {
+        ".local/state/chaperone"
+    });
+    let written: String = fs::read_dir(logs)
+        .unwrap()
+        .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+        .collect();
+    assert!(written.contains("\"mail_say.sh\""), "{written}");
+}
+
+#[test]
+fn a_name_that_reads_as_another_type_stays_a_string() {
+    let dir = Dir::new("name");
+    dir.script("say.sh", "true", 0o755);
+    let made = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args([
+            "wrap-skill",
+            "it's a skill",
+            "--name",
+            "null",
+            "--out",
+            "out",
+        ])
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let guide = fs::read_to_string(dir.0.join("out/SKILL.md")).unwrap();
+    assert!(guide.starts_with("---\nname: \"null\"\n"), "{guide}");
+}

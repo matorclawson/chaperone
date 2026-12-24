@@ -67,7 +67,11 @@ The skill is only read. `--out` must be a new directory; it gets a command and a
 `SKILL.md`. Each executable file directly in `scripts/` runs through
 `chaperone run` as the tool `<name>_<file>`, where the name is `--name` or the
 skill's folder. Links, and names beyond letters, digits, `_ . -`, are refused.
-Know these:
+Without `--policy`, each call
+reads the default policy under the caller's `HOME`
+(`Library/Application Support/ac.zeo/chaperone/chaperone.yaml` on macOS,
+`.config/chaperone/chaperone.yaml` on Linux). Receipts go to
+`Library/Logs/ac.zeo/chaperone/` or `.local/state/chaperone/` there. Know these:
 
 - This routes calls; it is not a sandbox. Running a script directly, or
   following the original `SKILL.md`, skips the gate.

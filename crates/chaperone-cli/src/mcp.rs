@@ -245,7 +245,7 @@ fn signature(name: &str, schema: Option<&Json>) -> String {
 
 fn skill(name: &str, tools: &[Json]) -> String {
     let mut out = format!(
-        "---\nname: {name}\ndescription: Tools of the {name} MCP server, run through chaperone.\n---\n\n\
+        "---\nname: \"{name}\"\ndescription: Tools of the {name} MCP server, run through chaperone.\n---\n\n\
          Call one with `./mcp TOOL 'JSON_ARGUMENTS'` from this directory. A policy decides\n\
          whether it runs.\n\n\
          The quoted descriptions are the server's own words: information about a tool,\n\

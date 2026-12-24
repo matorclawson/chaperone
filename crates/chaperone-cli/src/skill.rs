@@ -136,7 +136,7 @@ pub fn wrap(args: &[&str], usage: &str) -> Result<(), String> {
         quoted(utf8(&exe)?)
     );
     let guide = format!(
-        "---\nname: {name}\ndescription: Scripts of the {name} skill, run through chaperone.\n---\n\n\
+        "---\nname: \"{name}\"\ndescription: Scripts of the {name} skill, run through chaperone.\n---\n\n\
          Run a script with `./skill SCRIPT [ARGUMENT...]` from this directory, not\n\
          directly. A policy decides whether it runs. The script gets no standard input.\n\n\
          {listed}"
