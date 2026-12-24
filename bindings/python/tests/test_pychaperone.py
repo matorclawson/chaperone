@@ -1,4 +1,5 @@
 import pathlib
+import tempfile
 import unittest
 
 import pychaperone
@@ -21,6 +22,68 @@ class Bindings(unittest.TestCase):
         self.assertEqual(pychaperone.verify_receipts(fixture).count, 3)
         with self.assertRaises(pychaperone.ChaperoneError):
             pychaperone.verify_receipts(ROOT / "README.md")
+
+    def test_harden(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder).resolve()
+            policy = folder / "chaperone.yaml"
+            policy.write_text(
+                "version: 1\nlimits:\n  max_repeats: 2\ntools:\n"
+                "  send:\n    mode: allow-write\n  drop:\n    mode: deny\n"
+                "  big:\n    mode: allow-write\n    max_output_bytes: 200\n"
+            )
+            log = folder / "receipts.jsonl"
+            ran = []
+
+            def hardened(function):
+                return pychaperone.harden(policy=policy, receipts=log)(function)
+
+            @hardened
+            def send(to, *rest, note="", **more):
+                ran.append((to, rest, note, more))
+                if to == "fail":
+                    raise ValueError("password=hunter2")
+                return {"to": to, "password": "hunter2", "sent": [1, True, None]}
+
+            @hardened
+            def drop():
+                ran.append("drop")
+
+            @hardened
+            def big():
+                return "word " * 500
+
+            expected = {"to": "a", "password": "[REDACTED:secret]", "sent": [1, True, None]}
+            self.assertEqual(send("a", 2, note="n", extra=3), expected)
+            self.assertEqual(ran, [("a", (2,), "n", {"extra": 3})])
+            with self.assertRaises(pychaperone.ToolError) as raised:
+                send("fail")
+            self.assertNotIn("hunter2", str(raised.exception))
+            with self.assertRaises(pychaperone.Refused):
+                drop()
+            self.assertIn("truncated", big())
+            with self.assertRaises(pychaperone.ChaperoneError):
+                send(object())
+            send("b")
+            send("b")
+            with self.assertRaises(pychaperone.Refused):
+                send("b")
+            self.assertEqual(len(ran), 4)
+
+            # A value that cannot be sent is the function's failure, and the
+            # gate lives on.
+            values = ["\udcff", object(), float("nan"), "fine"]
+
+            @pychaperone.harden("send", policy=policy, receipts=log)
+            def odd(n):
+                return values[n]
+
+            for n in range(3):
+                with self.assertRaises(pychaperone.ToolError):
+                    odd(n)
+            self.assertEqual(odd(3), "fine")
+            self.assertNotIn("hunter2", log.read_text())
+            self.assertGreater(pychaperone.verify_receipts(log).count, 0)
 
     def test_missing_binary_raises(self):
         with self.assertRaises(pychaperone.ChaperoneError):

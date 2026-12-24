@@ -1,3 +1,4 @@
+mod gate;
 mod queue;
 mod run;
 mod wrap;
@@ -14,6 +15,7 @@ const USAGE: &str = "usage:
                      -- <mcp server command>
   chaperone run --tool NAME [--policy FILE] [--receipts FILE]
                 [--timeout SECONDS] -- <command>
+  chaperone gate [--policy FILE] [--receipts FILE]
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
@@ -41,6 +43,7 @@ fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["run", rest @ ..] => return run::run(rest, USAGE),
+        ["gate", rest @ ..] => gate::run(rest, USAGE)?,
         ["policy", "check", path] => {
             let p = policy::Policy::load(Path::new(path)).map_err(|e| e.to_string())?;
             println!("ok: {} tool rule(s)", p.tool_count());
