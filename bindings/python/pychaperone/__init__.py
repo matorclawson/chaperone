@@ -114,8 +114,12 @@ class _Gate:
         with self._lock:
             try:
                 if self._process is None:
+                    # The gate ignores Ctrl-C, which reaches it too, so that
+                    # it can still record how an interrupted call ended.
                     self._process = subprocess.Popen(
-                        self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                        ["/bin/sh", "-c", 'trap "" INT; exec "$@"', "sh", *self._command],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
                     )
                 self._process.stdin.write(line)
                 self._process.stdin.flush()
@@ -152,6 +156,19 @@ def _gate(policy: Optional[str], receipts: Optional[str], binary: Optional[str])
         return _gates.setdefault((os.getpid(), *command), _Gate(command))
 
 
+def _failure(call: int, text: str) -> bytes:
+    # Whatever the text holds, it must be sendable.
+    text = text.encode("utf-8", "replace")[: 1024 * 1024].decode("utf-8", "replace")
+    return _line({"jsonrpc": "2.0", "id": call, "error": {"code": -32000, "message": text}})
+
+
+def _describe(error: BaseException) -> str:
+    try:
+        return f"{type(error).__name__}: {error}"
+    except Exception:
+        return f"{type(error).__name__}: (its message could not be read)"
+
+
 def _said(reply: dict) -> str:
     """The text of a reply that stands in place of the function's value."""
     if "error" in reply:
@@ -170,7 +187,8 @@ def harden(
     """Put a function behind the policy gate.
 
     The policy names it by `tool`, by default its own name. Its arguments are
-    what is approved and hashed into the receipts, so they must be JSON values.
+    what is approved and hashed into the receipts, defaults included, so they
+    must be JSON values.
     What it returns must be one too, and comes back redacted; a value over the
     output ceiling comes back as truncated text.
     """
@@ -188,7 +206,10 @@ def harden(
 
         @functools.wraps(function)
         def hardened(*args, **kwargs):
-            arguments = dict(signature.bind(*args, **kwargs).arguments)
+            given = signature.bind(*args, **kwargs)
+            # What the function would fill in itself is part of the call.
+            given.apply_defaults()
+            arguments = dict(given.arguments)
             gate = _gate(policy, receipts, binary)
             call = gate.next_id()
             params = {"name": name, "arguments": arguments}
@@ -202,22 +223,24 @@ def harden(
             answer = gate.exchange(call, line)
             if answer.get("method") != "tools/call":
                 raise Refused(_said(answer))
-            bound = signature.bind_partial()
-            bound.arguments.update(approved)
-            response = {"jsonrpc": "2.0", "id": call}
             raised = False
             try:
-                value = function(*bound.args, **bound.kwargs)
-                response["result"] = {"value": value}
-                line = _line(response)
-            except Exception as error:
-                raised = True
-                response.pop("result", None)
-                text = f"{type(error).__name__}: {error}"
-                # Whatever the exception holds, it must be sendable.
-                text = text.encode("utf-8", "replace")[: 1024 * 1024].decode("utf-8", "replace")
-                response["error"] = {"code": -32000, "message": text}
-                line = _line(response)
+                try:
+                    bound = signature.bind_partial()
+                    bound.arguments.update(approved)
+                    value = function(*bound.args, **bound.kwargs)
+                    line = _line({"jsonrpc": "2.0", "id": call, "result": {"value": value}})
+                except Exception as error:
+                    raised = True
+                    line = _failure(call, _describe(error))
+            except BaseException:
+                # Such as an interrupt. Record an end for the authorized call,
+                # then let it carry on.
+                try:
+                    gate.exchange(call, _failure(call, "interrupted; it may have taken effect"))
+                except Exception:
+                    pass
+                raise
             reply = gate.exchange(call, line)
             if raised:
                 raise ToolError(_said(reply)) from None

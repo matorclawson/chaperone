@@ -22,8 +22,9 @@ def send_email(to, subject, body): ...
 
 The policy names it `send_email`. A call that is not allowed raises `Refused`
 without running; an exception from the function becomes `ToolError` with its
-message redacted. Arguments and return values must be JSON values, so a tuple
-comes back as a list. Redacting by field name can change a value's type. Async
+message redacted. Arguments, defaults included, and return values must be JSON
+values, so a tuple comes back as a list. An interrupted call is recorded as a
+tool error, though it may have taken effect. Redacting by field name can change a value's type. Async
 and generator functions are refused. Approval prompts need a terminal.
 
 Not here yet: `harden` in `chaperone.js`. Neither package is published.

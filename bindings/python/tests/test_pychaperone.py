@@ -1,4 +1,5 @@
 import pathlib
+import signal
 import tempfile
 import unittest
 
@@ -84,6 +85,57 @@ class Bindings(unittest.TestCase):
             self.assertEqual(odd(3), "fine")
             self.assertNotIn("hunter2", log.read_text())
             self.assertGreater(pychaperone.verify_receipts(log).count, 0)
+
+    def test_harden_defaults_and_endings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder).resolve()
+            policy = folder / "chaperone.yaml"
+            policy.write_text("version: 1\ntools:\n  t:\n    mode: allow-write\n")
+            log = folder / "receipts.jsonl"
+            hardened = pychaperone.harden("t", policy=policy, receipts=log)
+
+            # A default is copied like any argument, and must be JSON.
+            default = []
+
+            @hardened
+            def grow(n, items=default):
+                items.append(n)
+                return items
+
+            self.assertEqual(grow(1), [1])
+            self.assertEqual(grow(2), [2])
+            self.assertEqual(default, [])
+
+            @hardened
+            def opaque(n, extra=object()):
+                self.fail("ran")
+
+            with self.assertRaises(pychaperone.ChaperoneError):
+                opaque(1)
+
+            class Unreadable(Exception):
+                def __str__(self):
+                    raise ValueError
+
+            @hardened
+            def unreadable():
+                raise Unreadable
+
+            @hardened
+            def interrupted():
+                # Ctrl-C reaches the gate as well as this process.
+                for gate in pychaperone._gates.values():
+                    if str(log) in gate._command:
+                        gate._process.send_signal(signal.SIGINT)
+                raise KeyboardInterrupt
+
+            with self.assertRaises(pychaperone.ToolError):
+                unreadable()
+            with self.assertRaises(KeyboardInterrupt):
+                interrupted()
+            # Two receipts for each call that ran.
+            self.assertEqual(pychaperone.verify_receipts(log).count, 8)
+            self.assertEqual(grow(3), [3])
 
     def test_harden_refuses_what_it_cannot_run(self):
         async def coroutine():
