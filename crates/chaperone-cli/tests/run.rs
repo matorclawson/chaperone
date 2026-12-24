@@ -321,3 +321,34 @@ fn v2_receipts_come_from_run_and_gate_when_asked_for() {
     let gate = report("gate.jsonl");
     assert_eq!((gate.unresolved.len(), gate.uncertain.len()), (0, 1));
 }
+
+#[test]
+fn v2_receipts_do_not_call_a_missing_result_a_result() {
+    let dir = Dir::new("v2-lost");
+    let last = |log: &str| {
+        let text = std::fs::read_to_string(dir.0.join(log)).unwrap();
+        text.lines().last().unwrap().to_string()
+    };
+    let out = dir.run("ok", &["--receipts-v2", "--timeout", "1"], "sleep 5");
+    assert_eq!(out.status.code(), Some(124), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("timed out"));
+    assert!(last("receipts.jsonl").contains(r#""outcome":"uncertain""#));
+    let report = chaperone_core::receipt::inspect(&dir.0.join("receipts.jsonl")).unwrap();
+    assert_eq!(report.uncertain.len(), 1);
+
+    let out = dir.run("ok", &["--receipts-v2"], "kill -9 $$");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(last("receipts.jsonl").contains(r#""outcome":"uncertain""#));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["run", "--tool", "ok", "--receipts-v2", "--policy"])
+        .arg(dir.0.join("chaperone.yaml"))
+        .arg("--receipts")
+        .arg(dir.0.join("spawn.jsonl"))
+        .args(["--", "/nonexistent-command"])
+        .env("HOME", &dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(127), "{out:?}");
+    assert!(last("spawn.jsonl").contains(r#""outcome":"not-dispatched""#));
+}

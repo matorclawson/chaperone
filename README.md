@@ -159,7 +159,9 @@ as its maintainer reports from the source. It has not been run end to end here.
 - `--receipts-v2`, on `wrap-mcp`, `run` and `gate`, writes the proposed v2
   receipts, which name each
   attempt and record calls left unanswered as uncertain. It is off by default,
-  and a log holds one version. A message that could not be queued for the server
+  and a log holds one version. `run` records a command that could not be started as
+  not dispatched, and one that timed out or was ended by a signal as uncertain.
+  A message that could not be queued for the server
   is recorded as uncertain too, not as never dispatched.
 - The receipt writer targets macOS and Linux.
 

@@ -91,6 +91,9 @@ pub struct Gate<A> {
     cards: u64,
     pass_media: bool,
     group_commit: bool,
+    /// How the next tool response is to be recorded, when its host knows that
+    /// it is not a result of the call.
+    no_result: Option<Outcome<'static>>,
 }
 
 fn reply(id: &Json, body: (&str, Json)) -> Send {
@@ -252,6 +255,7 @@ impl<A: Approver> Gate<A> {
             cards: 0,
             pass_media: false,
             group_commit: false,
+            no_result: None,
         }
     }
 
@@ -343,6 +347,21 @@ impl<A: Approver> Gate<A> {
             Ok(())
         } else {
             self.commit()
+        }
+    }
+
+    /// For a host that ran the call itself and has no reliable result of it:
+    /// the next tool response is still cleaned and delivered, but a v2 log
+    /// records it as not dispatched when the call is known never to have
+    /// started, and as uncertain otherwise. A v1 log has no such records and
+    /// takes the response as it is.
+    pub fn no_result(&mut self, started: bool) {
+        if self.receipts.version() == 2 {
+            self.no_result = Some(if started {
+                Outcome::Uncertain
+            } else {
+                Outcome::NotDispatched
+            });
         }
     }
 
@@ -682,10 +701,10 @@ impl<A: Approver> Gate<A> {
             } else {
                 output
             };
-            let outcome = if failed {
-                Outcome::ToolError(delivered.as_bytes())
-            } else {
-                Outcome::Completed(delivered.as_bytes())
+            let outcome = match self.no_result.take() {
+                Some(outcome) => outcome,
+                None if failed => Outcome::ToolError(delivered.as_bytes()),
+                None => Outcome::Completed(delivered.as_bytes()),
             };
             if let Err(e) = self.record(&call.attempt, &call.tool, &call.input, outcome, took) {
                 return vec![tool_result(&id, &format!("the call ran, but {e}"), true)];

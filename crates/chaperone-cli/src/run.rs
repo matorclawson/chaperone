@@ -54,13 +54,16 @@ struct Ran {
     stdout: String,
     stderr: String,
     code: u8,
+    /// Set when this is not a result of the command: whether it had started.
+    no_result: Option<bool>,
 }
 
 fn execute(command: &[&str], timeout: Duration) -> Ran {
-    let failed = |stderr: String, code| Ran {
+    let failed = |stderr: String, code, started| Ran {
         stdout: String::new(),
         stderr,
         code,
+        no_result: Some(started),
     };
     let child = Command::new(command[0])
         .args(&command[1..])
@@ -70,10 +73,10 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(e) => return failed(format!("cannot start {}: {e}\n", command[0]), 127),
+        Err(e) => return failed(format!("cannot start {}: {e}\n", command[0]), 127, false),
     };
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-        return failed("command pipes are missing\n".into(), 127);
+        return failed("command pipes are missing\n".into(), 127, true);
     };
     let (out, err) = (capture(out), capture(err));
     let deadline = Instant::now() + timeout;
@@ -94,6 +97,7 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
         return failed(
             format!("timed out after {}s\n", timeout.as_secs()),
             TIMED_OUT,
+            true,
         );
     };
     Ran {
@@ -104,6 +108,8 @@ fn execute(command: &[&str], timeout: Duration) -> Ran {
             .code()
             .and_then(|c| u8::try_from(c).ok())
             .unwrap_or(1),
+        // Ended by a signal: how far it got is unknown.
+        no_result: status.code().is_none().then_some(true),
     }
 }
 
@@ -288,6 +294,9 @@ pub fn run(args: &[&str], usage: &str) -> Result<ExitCode, String> {
         let ran = execute(command, timeout.unwrap_or(DEFAULT_TIMEOUT));
         let (body, kept) = fitted(&ran, max_output);
         survived = kept;
+        if let Some(started) = ran.no_result {
+            gate.no_result(started);
+        }
         let response = Json::object([
             ("jsonrpc", Json::str("2.0")),
             ("id", Json::Number("1".into())),
