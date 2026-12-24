@@ -168,6 +168,73 @@ class Upload(Root):
         self.assertEqual(self.sent, [])
 
 
+class Assets(Root):
+    def network(self, answer=({}, b'{"id":"caption-id-1"}')):
+        self.sent = []
+
+        def send(method, url, headers, body):
+            if url == server.TOKEN:
+                return {}, b'{"access_token":"t"}'
+            self.sent.append((url, headers, body))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        patch = mock.patch.object(server, "send", send)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "media/t.png").write_bytes(b"png bytes")
+        (self.root / "media/c.srt").write_bytes(b"1\ncaption")
+        common = {"account": "prof-rod", "video_id": "dQw4w9WgXcQ"}
+        self.thumbnail = dict(common, idempotency_key="t1", image="t.png",
+                              image_sha256=hashlib.sha256(b"png bytes").hexdigest())
+        self.caption = dict(common, idempotency_key="c1", captions_file="c.srt",
+                            captions_sha256=hashlib.sha256(b"1\ncaption").hexdigest(),
+                            language="en-US", name="English")
+
+    def test_the_approved_bytes_are_sent_once(self):
+        self.network()
+        for tool, args, remote, data in (
+            ("youtube_thumbnail", self.thumbnail, "dQw4w9WgXcQ", b"png bytes"),
+            ("youtube_caption", self.caption, "caption-id-1", b"1\ncaption"),
+        ):
+            first = server.call(tool, args)
+            self.assertEqual(first, ({"state": "published", "remote_id": remote,
+                                      "url": "https://youtu.be/dQw4w9WgXcQ"}, False))
+            self.assertEqual(server.call(tool, args), first)
+            self.assertIn(data, self.sent[-1][2])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_refusal_is_final_and_a_lost_answer_is_unknown(self):
+        self.network(http(403))
+        self.assertEqual(server.call("youtube_thumbnail", self.thumbnail)[0]["state"], "failed")
+        for answer in (TimeoutError(), http(500), ({}, b"{}")):
+            key = f"c-{len(self.id())}-{type(answer).__name__}"
+            args = dict(self.caption, idempotency_key=key)
+            self.network(answer)
+            with self.assertRaises(server.Uncertain):
+                server.call("youtube_caption", args)
+            self.assertEqual(server.call("youtube_caption", args)[0]["state"], "unknown")
+            self.assertEqual(len(self.sent), 1)
+
+    def test_other_files_and_ids_send_nothing(self):
+        self.network()
+        (self.root / "media/big.png").write_bytes(b"x" * (server.MAX_THUMBNAIL + 1))
+        for tool, args in (
+            ("youtube_thumbnail", dict(self.thumbnail, image_sha256="0" * 64)),
+            ("youtube_thumbnail", dict(self.thumbnail, image="big.png")),
+            ("youtube_thumbnail", dict(self.thumbnail, image="c.srt")),
+            ("youtube_thumbnail", dict(self.thumbnail, video_id="a&b=cdefgh")),
+            ("youtube_caption", dict(self.caption, captions_sha256="0" * 64)),
+            ("youtube_caption", dict(self.caption, language="en\r\nX")),
+        ):
+            self.assertEqual(server.call(tool, args)[0]["state"], "not_started", args)
+        self.assertEqual(self.sent, [])
+
+
 class Wire(Root):
     """The hold-back against the real HTTP client, over loopback."""
 

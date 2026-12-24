@@ -1,8 +1,9 @@
 # chaperone-pack-social (proposed)
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. **Only `youtube_upload`,
-`publish_status` and `publish_close` exist.** The upload has run against a faked network only:
+ledger that makes a repeated call safe. **Of the operations,
+only `youtube_upload`, `youtube_thumbnail`, `youtube_caption`, `publish_status`
+and `publish_close` exist.** They have run against a faked network only:
 nothing has been published with it.
 
 ## Run
@@ -29,8 +30,8 @@ An MCP server over stdio, run as
 | --- | --- |
 | `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
 | `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
-| `youtube_thumbnail` | `video_id`, `image` |
-| `youtube_caption` | `video_id`, `captions_file`, `language`, `name` (one call, and key, for each track) |
+| `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
+| `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
 | `youtube_playlist_add` | `video_id`, `playlist_id` |
 | `linkedin_post` | `text`, `media`?, `title`? |
 | `instagram_publish` | `kind` (`reel`, `image`, `carousel`), `caption`, `media` |
