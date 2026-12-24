@@ -31,7 +31,7 @@ The result's text is one JSON object:
 
 | `state` | Also | Meaning |
 | --- | --- | --- |
-| `published` | `remote_id`, `url`? | The network confirmed it. |
+| `published` | `remote_id`, `url`?, `shortcode`? | The network confirmed it. |
 | `failed` | `reason` | The network refused it. Use a new key to try again. |
 | `unknown` | `reason` | It may be live. Check the network before anything else. |
 
@@ -67,5 +67,6 @@ holds no remote id or URL, and `wrap-mcp` does not return the attempt id. Keep
 - **Instagram images** are fetched by Instagram from a public URL. Where to
   host them is not decided.
 - **Token renewal** for each network is not designed.
-- **Redaction** removes an Instagram permalink from a result, as it looks like a
-  secret. Until that changes, use `remote_id`.
+- **Permalinks.** Chaperone's redaction removes an Instagram permalink, and
+  stays as it is. The pack will return `remote_id`, and `shortcode` as its own
+  field for Instagram, and no permalink there.
