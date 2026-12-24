@@ -285,6 +285,17 @@ class Changes(Root):
             "title": "New", "categoryId": "27", "description": "Keep", "tags": ["a"],
             "defaultAudioLanguage": "en-GB"})
 
+    def test_an_audio_language_is_never_left_to_reset(self):
+        sparse = {"snippet": {"title": "Old", "categoryId": "27"}, "status": {}}
+        self.network(sparse)
+        self.assertEqual(self.change("s1", title="New")["state"], "not_started")
+        self.assertEqual([method for method, _, _ in self.sent], ["GET"])
+        # Nothing was written, so the key is free.
+        self.assertEqual(self.change("s1", title="New", audio_language="en-GB")["state"],
+                         "published")
+        self.assertEqual(json.loads(self.sent[-1][2])["snippet"], {
+            "title": "New", "categoryId": "27", "defaultAudioLanguage": "en-GB"})
+
     def test_an_unreadable_video_is_not_written(self):
         for now, changes in (
             ({"snippet": {}, "status": {}}, {"title": "New"}),
@@ -347,6 +358,10 @@ class Wire(Root):
 
 @unittest.skipUnless(os.environ.get("CHAPERONE_BIN"), "CHAPERONE_BIN is not set")
 class Gated(Root):
+    def test_the_shipped_policy_denies_update(self):
+        policy = (HERE / "chaperone.yaml").read_text()
+        self.assertIn("  youtube_update:\n    mode: deny\n", policy)
+
     def test_without_a_terminal_nothing_is_published_and_status_says_so(self):
         requests = [
             {"jsonrpc": "2.0", "id": number, "method": "tools/call",

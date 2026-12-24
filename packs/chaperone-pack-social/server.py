@@ -170,7 +170,8 @@ def upload(token, args, file, size):
     if "tags" in args:
         snippet["tags"] = args["tags"]
     if "language" in args:
-        snippet["defaultLanguage"] = args["language"]
+        # Set both, so that a later update has an audio language to keep.
+        snippet["defaultLanguage"] = snippet["defaultAudioLanguage"] = args["language"]
     body = json.dumps({"snippet": snippet, "status": {
         "privacyStatus": args["privacy"], "selfDeclaredMadeForKids": args["made_for_kids"],
     }}).encode()
@@ -219,12 +220,13 @@ UPLOAD_FIELDS = {
 }
 OPTIONAL = ("tags", "category_id", "language")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
+LANGUAGE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 THUMBNAIL_FIELDS = {name: TEXT for name in
                     ("account", "idempotency_key", "video_id", "image", "image_sha256")}
 CAPTION_FIELDS = {name: TEXT for name in
                   ("account", "idempotency_key", "video_id", "captions_file",
                    "captions_sha256", "language", "name")}
-UPDATE_OPTIONAL = ("title", "description", "privacy", "tags")
+UPDATE_OPTIONAL = ("title", "description", "privacy", "tags", "audio_language")
 UPDATE_REQUIRED = ("account", "idempotency_key", "video_id")
 UPDATE_FIELDS = {name: UPLOAD_FIELDS[name] if name in UPLOAD_FIELDS else TEXT
                  for name in (*UPDATE_REQUIRED, *UPDATE_OPTIONAL)}
@@ -377,7 +379,7 @@ def youtube_thumbnail(args):
 def youtube_caption(args):
     check_fields(args, CAPTION_FIELDS)
     video = args["video_id"]
-    if not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", args["language"]):
+    if not LANGUAGE.fullmatch(args["language"]):
         raise NotSent("language is not a language tag")
     if not 0 < len(args["name"]) <= 150:
         raise NotSent("the track name is empty or too long")
@@ -436,7 +438,13 @@ def merged(snippet, status, args):
     if changes:
         if not snippet.get("title") or not snippet.get("categoryId"):
             raise NotSent("the video's title or category could not be read")
-        parts["snippet"] = {**{k: snippet[k] for k in SNIPPET if k in snippet}, **changes}
+        kept = {**{k: snippet[k] for k in SNIPPET if k in snippet}, **changes}
+        if "audio_language" in args:
+            kept["defaultAudioLanguage"] = args["audio_language"]
+        # Left out, YouTube sets it to en-US.
+        if not kept.get("defaultAudioLanguage"):
+            raise NotSent("the video has no audio language; pass audio_language")
+        parts["snippet"] = kept
     if "privacy" in args:
         if any(k not in status for k in ("embeddable", "license", "publicStatsViewable")):
             raise NotSent("the video's settings could not be read")
@@ -452,7 +460,7 @@ def merged(snippet, status, args):
 def youtube_update(args):
     check_fields(args, UPDATE_FIELDS, UPDATE_OPTIONAL)
     video = args["video_id"]
-    if not any(name in args for name in UPDATE_OPTIONAL):
+    if not any(name in args for name in ("title", "description", "privacy", "tags")):
         raise NotSent("nothing to change")
     if "title" in args and not 0 < len(args["title"]) <= 100:
         raise NotSent("the title is empty or too long")
@@ -462,15 +470,22 @@ def youtube_update(args):
         raise NotSent("tags must be text")
     if "privacy" in args and args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
         raise NotSent("unknown privacy")
+    if "audio_language" in args:
+        if not LANGUAGE.fullmatch(args["audio_language"]):
+            raise NotSent("audio_language is not a language tag")
+        if not any(name in args for name in ("title", "description", "tags")):
+            raise NotSent("audio_language goes with a change of text")
 
     def prepare(opened):
         token = access_token(args["account"])
-        parts = merged(*current(token, video), args)
-        url = f"{VIDEOS}?part={','.join(parts)}"
-        body = json.dumps({"id": video, **parts}).encode()
 
         def run():
-            post_small(url, token, "application/json; charset=UTF-8", body, "PUT")
+            # Read just before writing: YouTube offers no conditional write, so
+            # an edit made between the two is lost.
+            parts = merged(*current(token, video), args)
+            post_small(f"{VIDEOS}?part={','.join(parts)}", token,
+                       "application/json; charset=UTF-8",
+                       json.dumps({"id": video, **parts}).encode(), "PUT")
             return published(video, video)
 
         return run
