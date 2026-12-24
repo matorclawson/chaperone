@@ -1,0 +1,15 @@
+{
+  "name": "@chaperone/cards",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Renders Chaperone approval and result cards",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./cards.css": "./cards.css"
+  },
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "cards.css"],
+  "engines": { "node": ">=18" }
+}
