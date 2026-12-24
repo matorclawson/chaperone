@@ -107,6 +107,28 @@ openpassword secret exec --agent my-agent --secret API_KEY=my-api-key \
 This rests on `openpassword secret exec` 0.5.11 passing stdin and stdout through,
 as its maintainer reports from the source. It has not been run end to end here.
 
+## Secrets from the macOS Keychain
+
+No plugin is needed here either: start the server through a shell that reads the
+item, so the value reaches the server and not Chaperone itself.
+
+```sh
+chaperone wrap-mcp --policy chaperone.yaml -- /bin/sh -c '
+  API_KEY=$(/usr/bin/security find-generic-password -s my-api-key -w </dev/null) || exit
+  export API_KEY
+  exec "$@"' sh npx some-mcp-server
+```
+
+- If the item cannot be read, the server does not start.
+- macOS may ask for access in a dialog, which an unattended agent cannot answer.
+- Once `security` is allowed to read an item, so is anything else run by you that
+  calls it. This keeps the value out of files and the command line, not away
+  from the agent's own shell.
+- As above, redaction of results is heuristic.
+
+The shell wrapper was tried with a stand-in for `security`; it has not been run
+against a real Keychain item here.
+
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
