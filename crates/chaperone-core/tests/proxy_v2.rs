@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use chaperone_core::card::Approval;
 use chaperone_core::json::{self, Value};
 use chaperone_core::policy::Policy;
-use chaperone_core::proxy::{Approver, Gate};
+use chaperone_core::proxy::{Approver, Gate, Send};
 use chaperone_core::receipt::{self, ReceiptWriter};
 use chaperone_core::sha256;
 
@@ -149,4 +149,24 @@ fn a_result_over_the_ceiling_hashes_what_was_delivered() {
         log.field("output_sha256")[1],
         sha256::hex(refusal.as_bytes())
     );
+}
+
+#[test]
+fn a_result_names_its_attempt_and_the_hash_covers_the_name() {
+    let log = Log::new("meta");
+    let mut gate = log.gate(true);
+    gate.from_client(&call(1, "go"));
+    // The server cannot name an attempt of its own.
+    let sends = gate.from_server(&answer(
+        1,
+        r#"{"content":[],"_meta":{"ac.zeo.chaperone/attempt_id":"forged","kept":1}}"#,
+    ));
+    let [Send::Client(reply)] = &sends[..] else {
+        panic!("one reply");
+    };
+    let id = &log.field("attempt_id")[1];
+    let body =
+        format!(r#"{{"_meta":{{"ac.zeo.chaperone/attempt_id":"{id}","kept":1}},"content":[]}}"#);
+    assert!(reply.contains(&body), "{reply}");
+    assert_eq!(log.field("output_sha256")[1], sha256::hex(body.as_bytes()));
 }
