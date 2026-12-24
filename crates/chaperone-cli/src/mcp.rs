@@ -403,12 +403,17 @@ pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
 
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    create(
-        &out.join("mcp"),
-        &script(utf8(&exe)?, policy, server),
-        0o700,
-    )?;
-    create(&out.join("SKILL.md"), &skill(&name, &tools), 0o600)?;
+    let script_path = out.join("mcp");
+    create(&script_path, &script(utf8(&exe)?, policy, server), 0o700)?;
+    if let Err(error) = create(&out.join("SKILL.md"), &skill(&name, &tools), 0o600) {
+        if let Err(cleanup) = std::fs::remove_file(&script_path) {
+            return Err(format!(
+                "{error}; cannot remove {}: {cleanup}",
+                script_path.display()
+            ));
+        }
+        return Err(error);
+    }
     println!("wrote mcp and SKILL.md in {}", out.display());
     Ok(())
 }

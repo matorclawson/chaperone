@@ -111,6 +111,28 @@ fn a_compiled_server_is_listed_and_called_through_the_gate() {
 }
 
 #[test]
+fn an_existing_skill_does_not_leave_a_script_behind() {
+    let dir = scratch("mcp-existing-skill");
+    let out = dir.join("it's out");
+    std::fs::create_dir(&out).unwrap();
+    let skill = out.join("SKILL.md");
+    std::fs::write(&skill, "existing skill").unwrap();
+
+    let failed = compile(&dir, "x");
+    assert!(!failed.status.success());
+    assert!(said(&failed).1.contains("SKILL.md"));
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), "existing skill");
+    assert!(!out.join("mcp").exists(), "left a script after failure");
+
+    std::fs::remove_file(&skill).unwrap();
+    let retry = compile(&dir, "x");
+    assert!(retry.status.success(), "{}", said(&retry).1);
+    assert!(skill.is_file());
+    assert!(out.join("mcp").is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_secret_in_the_server_command_is_not_written_down() {
     let dir = scratch("mcp-secret");
     let out = compile(&dir, "--token=abc123");
