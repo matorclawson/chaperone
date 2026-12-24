@@ -1,7 +1,9 @@
+import os
 import pathlib
 import signal
 import tempfile
 import unittest
+from unittest import mock
 
 import pychaperone
 
@@ -12,6 +14,14 @@ class Bindings(unittest.TestCase):
     def test_scrub(self):
         self.assertEqual(pychaperone.scrub("password=hunter2"), "password=[REDACTED:secret]")
         self.assertLessEqual(len(pychaperone.scrub("é" * 100, 41).encode()), 41)
+
+    def setUp(self):
+        # The gate keeps its cap counts under HOME.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(os.environ, {"HOME": home.name})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_policy(self):
         pychaperone.check_policy(ROOT / "examples" / "chaperone.yaml")

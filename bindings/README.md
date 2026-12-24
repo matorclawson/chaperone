@@ -20,7 +20,8 @@ never hands back the unscrubbed text.
 def send_email(to, subject, body): ...
 ```
 
-The policy names it `send_email`. A call that is not allowed raises `Refused`
+The repeat and rate caps count across runs of your program, in a file under
+`HOME` for each policy file. The policy names it `send_email`. A call that is not allowed raises `Refused`
 without running; an exception from the function becomes `ToolError` with its
 message redacted. Arguments, defaults included, and return values must be JSON
 values, so a tuple comes back as a list. An interrupted call is recorded as a

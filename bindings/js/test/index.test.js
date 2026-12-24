@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -14,6 +14,10 @@ import {
   scrub,
   verifyReceipts,
 } from "../index.js";
+
+// The gate keeps its cap counts under HOME.
+process.env.HOME = mkdtempSync(join(tmpdir(), "chaperone-home-"));
+after(() => rmSync(process.env.HOME, { recursive: true, force: true }));
 
 const at = (path) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 

@@ -11,7 +11,7 @@ use chaperone_core::proxy::{Gate, Send};
 use chaperone_core::receipt::ReceiptWriter;
 use chaperone_core::value::Json;
 
-use crate::wrap::{default_policy, default_receipts, Terminal};
+use crate::wrap::{default_policy, default_receipts, shared_caps, Terminal};
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 
@@ -37,6 +37,8 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
         Some(path) => path,
         None => default_policy()?,
     };
+    // A host starts a gate for each of its runs, so the caps are counted on disk.
+    let caps_file = shared_caps(&policy)?;
     let policy = Policy::load(&policy).map_err(|e| e.to_string())?;
     let receipts = match receipts {
         Some(path) => path,
@@ -44,7 +46,7 @@ pub fn run(args: &[&str], usage: &str) -> Result<(), String> {
     };
     let writer = ReceiptWriter::open(&receipts).map_err(|e| e.to_string())?;
     eprintln!("chaperone: receipts in {}", receipts.display());
-    let mut gate = Gate::new(policy, writer, Terminal::default());
+    let mut gate = Gate::new(policy, writer, Terminal::default()).shared_caps(caps_file);
 
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();

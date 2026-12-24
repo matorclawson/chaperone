@@ -1,7 +1,8 @@
 //! `chaperone run`, end to end.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 struct Dir(PathBuf);
 
@@ -246,4 +247,39 @@ fn a_run_that_cannot_be_counted_does_not_happen() {
         );
         assert!(!dir.0.join("ran").exists(), "{bad:?}");
     }
+}
+
+#[test]
+fn repeat_caps_carry_from_one_gate_to_the_next() {
+    let dir = Dir::new("gate-caps");
+    let ask = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ok","arguments":{}}}"#,
+        "\n"
+    );
+    let gate = |receipts: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["gate", "--policy"])
+            .arg(dir.0.join("chaperone.yaml"))
+            .arg("--receipts")
+            .arg(dir.0.join(receipts))
+            .env("HOME", &dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(ask.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    for n in 0..3 {
+        let answer = gate(&format!("{n}.jsonl"));
+        assert!(answer.contains(r#""method":"tools/call""#), "{answer}");
+    }
+    let answer = gate("last.jsonl");
+    assert!(!answer.contains(r#""method""#), "{answer}");
 }
