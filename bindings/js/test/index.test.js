@@ -94,3 +94,14 @@ test("harden", async (t) => {
   assert.throws(() => harden(async function* g() {}), TypeError);
   await assert.rejects(harden(() => 1, { tool: "send", binary: "/nonexistent" })(), ChaperoneError);
 });
+
+test("harden writes v2 receipts when asked", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "chaperone-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const policy = join(folder, "chaperone.yaml");
+  const receipts = join(folder, "receipts.jsonl");
+  writeFileSync(policy, "version: 1\ntools:\n  t:\n    mode: allow-write\n");
+  const one = harden(() => 1, { policy, receipts, tool: "t", receiptsV2: true });
+  assert.equal(await one(), 1);
+  assert.match(readFileSync(receipts, "utf8"), /side-effect-receipt\/v2/);
+});

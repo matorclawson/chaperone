@@ -123,12 +123,46 @@ class Media(Root):
         self.assertEqual(len(self.sent), 1)
         self.assertFalse((self.root / "a.svg").exists())
 
+    def test_speech_model_and_context(self):
+        self.providers(b"a", b"b")
+        self.tool("elevenlabs_tts", voice_id="v", text="hi", out="1.mp3")
+        self.tool("elevenlabs_tts", voice_id="v", text="hi", model_id="eleven_turbo_v2_5",
+                  previous_text="before", next_text="after", out="2.mp3")
+        first, second = (json.loads(sent[3]) for sent in self.sent)
+        self.assertEqual(first["model_id"], "eleven_v3")
+        self.assertNotIn("previous_text", first)
+        self.assertEqual((second["previous_text"], second["next_text"]), ("before", "after"))
+
     def test_gemini_image_is_decoded(self):
-        self.providers(json.dumps({"candidates": [{"content": {"parts": [
-            {"inlineData": {"mimeType": "image/png", "data": "cG5n"}}]}}]}).encode())
-        failed, _ = self.tool("nanobanana_image", prompt="a duck", out="d.png")
+        self.providers(json.dumps({
+            "steps": [
+                {"type": "user_input", "content": [
+                    {"type": "image", "mime_type": "image/png", "data": "ZWNobw=="}]},
+                {"type": "model_output", "content": [
+                    {"type": "image", "mime_type": "image/jpeg", "data": "anBn"}]}]}).encode())
+        failed, result = self.tool("nanobanana_image", prompt="a duck", aspect_ratio="1:1",
+                                   image_size="1K", out="d.jpeg")
         self.assertFalse(failed)
-        self.assertEqual((self.root / "d.png").read_bytes(), b"png")
+        self.assertEqual((self.root / "d.jpeg").read_bytes(), b"jpg")
+        self.assertEqual(result["mime_type"], "image/jpeg")
+        method, url, headers, body = self.sent[0]
+        self.assertEqual(url, server.GEMINI)
+        self.assertIs(json.loads(body)["store"], False)
+        self.assertEqual(json.loads(body)["response_format"], {
+            "type": "image", "mime_type": "image/jpeg", "aspect_ratio": "1:1",
+            "image_size": "1K"})
+
+    def test_sound_settings_and_balance(self):
+        self.providers(b"audio", b'{"credits": 41, "email": "someone@example.com"}')
+        self.tool("elevenlabs_sound", text="rain", prompt_influence=0.4,
+                  model_id="eleven_text_to_sound_v2", output_format="wav_44100", out="r.mp3")
+        self.assertEqual(self.sent[0][1],
+                         f"{server.ELEVENLABS}/sound-generation?output_format=wav_44100")
+        self.assertNotIn("output_format", json.loads(self.sent[0][3]))
+        self.assertEqual(json.loads(self.sent[0][3])["prompt_influence"], 0.4)
+        failed, result = self.tool("recraft_balance", out="credits.json")
+        self.assertEqual((failed, result["credits"]), (False, 41))
+        self.assertEqual((self.root / "credits.json").read_bytes(), b'{"credits": 41}')
 
     def test_paths_that_are_refused_send_nothing(self):
         outside = self.root.parent / "secret.png"
@@ -304,6 +338,21 @@ class Gated(Root):
         self.assertEqual([r["outcome"] for r in log], ["authorized", "uncertain"])
         self.assertIn("uncertain", errors)
         self.assertFalse((self.root / "acut.mp3").exists())
+
+    def test_chaperone_call_runs_one_tool_with_receipts(self):
+        binary = os.environ["CHAPERONE_BIN"]
+        receipts = self.root.parent / "call.jsonl"
+        ran = subprocess.run(
+            [binary, "call", "elevenlabs_sound", "--args", '{"text":"pop","out":"c.mp3"}',
+             "--receipts-v2", "--receipts", str(receipts),
+             "--policy", str(HERE / "chaperone.yaml"), "--",
+             sys.executable, "-B", "-c", STUB, str(HERE)],
+            capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, HOME=str(self.root.parent)))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads(ran.stdout)["bytes"], 5)
+        outcomes = [json.loads(line)["outcome"] for line in receipts.read_text().splitlines()]
+        self.assertEqual(outcomes, ["authorized", "completed"])
 
     def test_a_failed_cleanup_leaves_the_outcome_uncertain(self):
         _, log, errors = self.gated("locked")

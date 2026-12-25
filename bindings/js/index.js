@@ -186,10 +186,11 @@ class Gate {
 
 const gates = new Map();
 
-function gateFor({ policy, receipts, binary }) {
+function gateFor({ policy, receipts, binary, receiptsV2 }) {
   const command = [binary || process.env.CHAPERONE_BIN || "chaperone", "gate"];
   if (policy !== undefined) command.push("--policy", resolve(policy));
   if (receipts !== undefined) command.push("--receipts", resolve(receipts));
+  if (receiptsV2) command.push("--receipts-v2");
   const key = JSON.stringify(command);
   if (!gates.has(key)) gates.set(key, new Gate(command));
   return gates.get(key);

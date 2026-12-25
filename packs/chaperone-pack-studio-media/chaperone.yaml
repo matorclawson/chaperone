@@ -23,5 +23,7 @@ tools:
     mode: allow-write
   recraft_remove_background:
     mode: allow-write
+  recraft_balance:
+    mode: allow-write
   nanobanana_image:
     mode: allow-write

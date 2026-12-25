@@ -59,7 +59,8 @@ proxy's. Know these:
 ## A skill's scripts behind the gate
 
 ```sh
-chaperone wrap-skill ./mail-skill --out ./mail-gated --policy chaperone.yaml
+chaperone wrap-skill ./mail-skill --name mail-gated --out ./mail-gated \
+  --policy chaperone.yaml
 ./mail-gated/skill send.sh "a@example.com"
 ```
 
@@ -82,6 +83,37 @@ reads the default policy under the caller's `HOME`
 - There is no check of single arguments and no memory ceiling. The limits of
   `chaperone run` apply: no standard input, and a timeout ends the script but
   not necessarily what it started.
+
+## Claude Code, Codex and Agy
+
+The proxy and the commands Chaperone writes do not differ between agents.
+
+**MCP.** Each registers a stdio server the same way. Give absolute paths, and
+register the proxy, not the server:
+
+```sh
+claude mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+codex  mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+agy    mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+```
+
+**Skills.** `wrap-skill` and `mcp-to-cli` write `name` and `description` only.
+The name is lowercase letters, digits and single hyphens, up to 64; name `--out`
+the same. They are found in:
+
+| Agent | For one project | For the user |
+| --- | --- | --- |
+| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| Codex | `.agents/skills/` | `~/.agents/skills/` |
+| Agy | `.agents/skills/` (also `.agent/`, `_agents/`, `_agent/`) | `~/.gemini/config/skills/` |
+
+**`HOME` matters.** Without `--policy`, the policy is read from under `HOME`, and
+the repeat and rate caps of `run`, `call` and `gate` are always counted there. An
+agent started with its own `HOME` gets its own counts, and `--policy` does not
+change that.
+
+These commands were read from each tool's `--help`, not run against the agents.
+No skill was loaded in any of them to check the folders.
 
 ## Secrets from OpenPassword
 
