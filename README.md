@@ -129,6 +129,49 @@ chaperone wrap-mcp --policy chaperone.yaml -- /bin/sh -c '
 The shell wrapper was tried with a stand-in for `security`; it has not been run
 against a real Keychain item here.
 
+## Approval signed ahead of time
+
+For a call nobody will be at a terminal for, the operator can approve it ahead
+with an SSH key:
+
+```yaml
+tools:
+  publish:
+    mode: confirm
+    approval_signers: /etc/chaperone/allowed_signers
+    approval_dir: /var/lib/chaperone/approvals
+```
+
+The signers file is `ssh-keygen`'s: a line such as
+`operator namespaces="chaperone-approval-v1" ssh-ed25519 AAAA...`. The
+statement is one line of JSON, keys sorted, no spaces, saved as
+`<input_sha256>.json` in the folder and signed beside itself:
+
+```json
+{"approval_id":"ep-01","input_sha256":"<64 hex>","not_after":"2026-01-02T00:00:00Z","not_before":"2026-01-01T00:00:00Z","schema":"chaperone.approval/v1","signer_id":"operator","tool":"publish"}
+```
+
+```sh
+ssh-keygen -Y sign -f operator_key -n chaperone-approval-v1 <input_sha256>.json
+```
+
+`input_sha256` is the hash of the call's arguments as Chaperone encodes them;
+the refusal of an unapproved call prints it, so a first attempt tells you what to
+sign. Know these:
+
+- Such a tool never asks on a terminal. A missing, expired, wrong or used
+  statement denies.
+- One statement runs one call. A `<hash>.used` file in the folder says it was
+  used, even if the call then failed.
+- It needs `--receipts-v2`; the receipt names the approval, signer and key.
+- **The policy and signers file must not be writable by the user the agent runs
+  as.** Otherwise the agent can rewrite either and approve itself. The same user
+  could also delete a `.used` file and run that call again while it is valid.
+- A signature only shows that the key was used. Keep the private key where the
+  agent cannot use it. Nothing here requires or checks a touch on a hardware key.
+- What is signed is the arguments. A file they name can change afterwards unless
+  the arguments hold its hash and the tool checks it.
+
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.

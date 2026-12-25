@@ -29,6 +29,10 @@ Every result is terminal and refers to the earlier intent of the same attempt th
 
 An intent without a result is unresolved on restart, even if the runtime might have crashed before dispatch. Keep unresolved and explicitly uncertain attempts available for reconciliation. A disconnect, partial send or receipt-write failure cannot establish that a side effect did not happen. Do not automatically replay those attempts. A gate record awaiting confirmation without a later intent does not authorize dispatch on restart.
 
+## Signed approval
+
+A call approved by a signed statement, not at a terminal, has no `gate` record. Its `intent` record carries all of `approval_id`, `signer_id`, `key_fingerprint_sha256` (as `ssh-keygen -l` prints it), `signed_payload_sha256` (over the statement file's bytes), `verified_at_utc` and `namespace` (`chaperone-approval-v1`). No other record has any of them. Signatures and keys are never recorded.
+
 ## Fixture
 
 `fixtures/interleaved.jsonl` represents four attempts. The first and second share an idempotency key and have different attempt IDs. The second completes while the first is pending, then the first is recorded as uncertain. The third is denied after a confirmation prompt. The fourth has a durable intent and no result. Replaying the fixture must retain the fourth as unresolved and report the first as uncertain.

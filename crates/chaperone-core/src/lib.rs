@@ -2,6 +2,7 @@
 //!
 //! Standard library only. Every error path refuses rather than allows.
 
+pub mod approval;
 pub mod breaker;
 pub mod card;
 pub mod json;

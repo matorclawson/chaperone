@@ -8,6 +8,7 @@ use std::io::{self, Read};
 use super::{
     idempotency_key, is_sha256, is_timestamp, now, valid_tool, Head, ReceiptError, ReceiptWriter,
 };
+use crate::approval::{self, Signed};
 use crate::json::{Object, Value};
 use crate::sha256;
 
@@ -22,6 +23,8 @@ pub enum Outcome<'a> {
     DryRun,
     /// The intent: nothing may be dispatched until it is committed.
     Authorized,
+    /// The intent of a call that a signed statement approved.
+    Approved(&'a Signed),
     /// Holds the body delivered to the caller.
     Completed(&'a [u8]),
     /// Holds the body delivered to the caller.
@@ -41,6 +44,15 @@ pub struct Step<'a> {
     pub outcome: Outcome<'a>,
     pub duration_ms: u64,
 }
+
+/// The fields of a signed approval, besides its `namespace`.
+const APPROVAL_FIELDS: [&str; 5] = [
+    "approval_id",
+    "signer_id",
+    "key_fingerprint_sha256",
+    "signed_payload_sha256",
+    "verified_at_utc",
+];
 
 /// A random lowercase UUIDv4.
 pub fn new_attempt_id() -> io::Result<String> {
@@ -79,7 +91,7 @@ impl ReceiptWriter {
             ),
             Outcome::Denied => ("gate", "denied", "deny", None),
             Outcome::DryRun => ("gate", "dry-run", "dry-run", None),
-            Outcome::Authorized => ("intent", "authorized", "allow", None),
+            Outcome::Authorized | Outcome::Approved(_) => ("intent", "authorized", "allow", None),
             Outcome::Completed(body) => ("result", "completed", "allow", Some(body)),
             Outcome::ToolError(body) => ("result", "tool-error", "allow", Some(body)),
             Outcome::NotDispatched => ("result", "not-dispatched", "allow", None),
@@ -110,6 +122,19 @@ impl ReceiptWriter {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        if let Outcome::Approved(signed) = step.outcome {
+            let values = [
+                &signed.approval_id,
+                &signed.signer_id,
+                &signed.key_fingerprint_sha256,
+                &signed.signed_payload_sha256,
+                &signed.verified_at_utc,
+            ];
+            for (field, value) in APPROVAL_FIELDS.into_iter().zip(values) {
+                obj.insert(field.into(), s(value));
+            }
+            obj.insert("namespace".into(), s(approval::NAMESPACE));
+        }
         // A result names its intent. With none, the rules below refuse it.
         if let ("result", Some(seq)) = (phase, self.attempts.intent_of(step.attempt)) {
             obj.insert("intent_seq".into(), Value::Int(seq));
@@ -197,8 +222,27 @@ impl Attempts {
             Some(Value::Int(n)) => Some(*n),
             Some(_) => return Err("invalid intent_seq"),
         };
-        // The thirteen fields every record has, and `intent_seq` on a result.
-        if obj.len() != 13 + usize::from(intent_seq.is_some()) {
+        let approved = APPROVAL_FIELDS
+            .iter()
+            .chain(&["namespace"])
+            .filter(|field| obj.contains_key(**field))
+            .count();
+        if approved != 0 {
+            let valid = approved == 6
+                && string("approval_id").is_some_and(approval::is_id)
+                && string("signer_id").is_some_and(approval::is_id)
+                && string("key_fingerprint_sha256").is_some_and(approval::is_fingerprint)
+                && string("signed_payload_sha256").is_some_and(is_sha256)
+                && string("verified_at_utc").is_some_and(is_instant)
+                && string("namespace") == Some(approval::NAMESPACE)
+                && string("phase") == Some("intent");
+            if !valid {
+                return Err("invalid approval fields");
+            }
+        }
+        // The thirteen fields every record has, `intent_seq` on a result and
+        // the six of a signed approval.
+        if obj.len() != 13 + usize::from(intent_seq.is_some()) + approved {
             return Err("wrong set of fields");
         }
         let phase = string("phase").ok_or("invalid phase")?;
@@ -262,7 +306,7 @@ fn is_uuid4(s: &str) -> bool {
 }
 
 /// The timestamp shape, naming a date and time that exist.
-fn is_instant(s: &str) -> bool {
+pub(crate) fn is_instant(s: &str) -> bool {
     if !is_timestamp(s) {
         return false;
     }

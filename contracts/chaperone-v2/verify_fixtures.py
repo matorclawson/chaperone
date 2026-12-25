@@ -195,6 +195,14 @@ def check_rejections(data, cards, receipts):
         copy[index].update(values)
         return rehashed(copy)
 
+    approval = {
+        "approval_id": "a", "signer_id": "operator", "namespace": "chaperone-approval-v1",
+        "key_fingerprint_sha256": "SHA256:" + "A" * 43, "signed_payload_sha256": "0" * 64,
+        "verified_at_utc": "2026-01-01T00:00:00Z",
+    }
+    intent = next(i for i, record in enumerate(records) if record["phase"] == "intent")
+    replay(changed(intent, **approval))
+
     broken = {
         "edited bytes": data.replace(b"bench_echo", b"bench_ecno", 1),
         "no final LF": data[:-1],
@@ -208,6 +216,8 @@ def check_rejections(data, cards, receipts):
         "tool changed mid-attempt": changed(at, tool="other"),
         "second result": rehashed([*records, result]),
         "result without intent": rehashed([result]),
+        "part of an approval": changed(intent, approval_id="a"),
+        "approval on a result": changed(at, **approval),
     }
     for label, bad in broken.items():
         must_reject(label, replay, bad)

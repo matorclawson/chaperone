@@ -21,6 +21,7 @@ use crate::policy::Decision;
 use crate::sha256;
 
 mod v2;
+pub(crate) use v2::is_instant;
 pub use v2::{new_attempt_id, Outcome, Step};
 use v2::{Attempts, State};
 
