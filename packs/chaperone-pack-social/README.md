@@ -158,33 +158,46 @@ its receipt; `chaperone call` prints only the content.
 
 ## Approval
 
-Every publishing tool is `confirm`: Chaperone asks on a terminal and denies when
-there is none. The pack ships no `allow-write` policy for publishing.
+Every publishing tool is `confirm` or `deny`; the pack ships no `allow-write`
+policy for publishing. A `confirm` tool asks on a terminal and is denied when
+there is none.
 
-**Scheduled publishing is not designed into the runtime yet, and must not be
-done by loosening the policy.** The Architect's ruling is that Chaperone itself
-verifies the operator's approval of the exact post before it runs. Proposed:
+### Publishing with nobody at a terminal
 
-- The operator signs a statement naming the tool, the idempotency key, a
-  `not_before` and `not_after` time and Chaperone's own canonical
-  `input_sha256`. Chaperone need not know this pack's ledger.
-- Each media file's SHA-256 is a call argument, so the input hash covers the
-  contents. The pack refuses a file that differs, as it reads it for upload.
-- Chaperone verifies with `/usr/bin/ssh-keygen -Y verify`, namespace
-  `chaperone-approval`: no crate, no hand-rolled signature code, no HMAC.
-- Chaperone consumes the approval, under a lock, before it dispatches. The
-  ledger is not the only single use.
-- Policy stays `confirm` and names the signers file and a folder of statements.
-  A missing, bad or used statement denies.
-- The signers file and the policy must not be writable by the agent's user.
-  Otherwise that user can simply write `allow-write`.
-- The signing key must need the operator to be present. A FIDO `sk` key is the
-  candidate; whether verification enforces a touch is not yet tested.
-- Recording the approval in the receipt changes the v2 contract, which needs the
-  Architect.
+Chaperone can instead check a statement the operator signed for that exact call:
+see "Approval signed ahead of time" in the
+[main README](../../README.md#approval-signed-ahead-of-time). For this pack:
 
-`chaperone-maintainer` owns the core change. A short-lived OpenPassword grant
-bound to the same digest is the other form the ruling allows.
+```yaml
+tools:
+  youtube_upload:
+    mode: confirm
+    approval_signers: /etc/chaperone/allowed_signers
+    approval_dir: /var/lib/chaperone/approvals
+```
+
+Add the two lines to each tool that should run this way; such a tool no longer
+asks on a terminal. It needs `--receipts-v2`.
+
+1. Make the call. It is refused, and the refusal prints `input_sha256`. The pack
+   is not reached, so `publish_status` says `not_started`.
+2. Review the call that hash is for, then write and sign the statement.
+3. Make the identical call. Any changed argument changes the hash. The media
+   digests are arguments, so a changed file is refused by the pack.
+
+- **One statement is one run.** It is used up even when the reply is
+  `not_started`; to try again, sign a new statement (another `approval_id`). The
+  `idempotency_key` can stay.
+- The terminal's 2000-character limit does not apply.
+- **Run Chaperone as a different user from the agent.** Under one shared user the
+  agent can change the policy or run the server itself, and the signature
+  protects nothing. That user also needs the pack's credentials and ledger, and
+  to read the media.
+- The signing key must be one the agent cannot use.
+
+This flow was run once with `youtube_upload`, a faked network and a throwaway
+key, with agent and Chaperone as the same user: the separation above has not
+been tested.
 
 ## Before live use
 
