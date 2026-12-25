@@ -126,9 +126,9 @@ python3 ledger.py --db publish.db settle KEY failed
 ## Receipts
 
 A v2 receipt holds the tool name, hashes, the attempt id and the outcome. It
-holds no remote id or URL. Keep `remote_id` and `url` from the result.
-[#41](https://github.com/rodriveracom/chaperone/pull/41), not yet merged, adds
-the attempt id to the result of a `wrap-mcp` call.
+holds no remote id or URL, so keep those from the result. Over `wrap-mcp` with
+`--receipts-v2`, the result's `_meta["ac.zeo.chaperone/attempt_id"]` ties it to
+its receipt; `chaperone call` prints only the content.
 
 ## Approval
 
