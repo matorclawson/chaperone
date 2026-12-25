@@ -27,7 +27,8 @@ ELEVENLABS = "https://api.elevenlabs.io/v1"
 RIME = "https://users-east.rime.ai/v1/rime-tts"
 SPEECHMATICS = "https://asr.api.speechmatics.com/v2/jobs"
 RECRAFT = "https://external.api.recraft.ai/v1/images"
-GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
+RECRAFT_USER = "https://external.api.recraft.ai/v1/users/me"
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 KEYS = {
     "elevenlabs": "ELEVENLABS_API_KEY",
@@ -215,8 +216,9 @@ def elevenlabs_tts(args):
 
 def elevenlabs_sound(args):
     payload = {"text": args["text"]}
-    if "duration_seconds" in args:
-        payload["duration_seconds"] = args["duration_seconds"]
+    for name in ("duration_seconds", "prompt_influence", "model_id", "output_format"):
+        if name in args:
+            payload[name] = args[name]
     headers = {"xi-api-key": key("elevenlabs"), "Accept": "audio/mpeg"}
     return post_json(f"{ELEVENLABS}/sound-generation", headers, payload), {}
 
@@ -299,29 +301,50 @@ def recraft_remove_background(args):
     return recraft("removeBackground", {}, "file", args)
 
 
+def recraft_balance(args):
+    credits = parsed(send("GET", RECRAFT_USER, bearer("recraft"))).get("credits")
+    if not isinstance(credits, (int, float)):
+        raise Refused("Recraft did not say the balance")
+    # Only the number: the account record also names its owner.
+    return json.dumps({"credits": credits}).encode(), {"credits": credits}
+
+
+def generated(node):
+    """The first image in a reply, not counting any echo of the input."""
+    if isinstance(node, list):
+        children = node
+    elif isinstance(node, dict):
+        kind = node.get("mime_type") or node.get("mimeType")
+        if isinstance(node.get("data"), str) and str(kind).startswith("image/"):
+            return node["data"], kind
+        children = [value for key, value in node.items() if key != "input"]
+    else:
+        return None
+    return next((found for child in children if (found := generated(child))), None)
+
+
 def nanobanana_image(args):
     model = args.get("model", "gemini-3.1-flash-image")
     if not re.fullmatch(r"gemini-[a-z0-9.-]*image[a-z0-9.-]*", model):
         raise Refused("model must be a Gemini image model")
-    parts = [{"text": args["prompt"]}]
+    parts = [{"type": "text", "text": args["prompt"]}]
     extra = {}
     if "image" in args:
         source, image = read_input(args["image"], (".png", ".jpg", ".jpeg", ".webp"))
         kind = {".jpg": "jpeg", ".jpeg": "jpeg"}.get(source.suffix.lower(), source.suffix.lower()[1:])
         data = base64.b64encode(image).decode()
-        parts.append({"inlineData": {"mimeType": f"image/{kind}", "data": data}})
+        parts.append({"type": "image", "mime_type": f"image/{kind}", "data": data})
         extra["input_sha256"] = digest(image)
+    wanted = {"type": "image", "mime_type": "image/jpeg"}
+    wanted.update({name: args[name] for name in ("aspect_ratio", "image_size") if name in args})
     answer = parsed(post_json(
-        f"{GEMINI}/{model}:generateContent",
-        {"x-goog-api-key": key("nanobanana")},
-        {"contents": [{"parts": parts}]},
+        GEMINI, {"x-goog-api-key": key("nanobanana")},
+        {"model": model, "input": parts, "response_format": wanted},
     ))
-    for candidate in answer.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
-            blob = part.get("inlineData")
-            if blob:
-                return base64.b64decode(blob["data"]), dict(extra, mime_type=blob.get("mimeType"))
-    raise Refused("Gemini returned no image")
+    found = generated(answer)
+    if not found:
+        raise Refused("Gemini returned no image")
+    return base64.b64decode(found[0]), dict(extra, mime_type=found[1])
 
 
 TEXT = {"type": "string"}
@@ -331,7 +354,8 @@ TOOLS = {
     "elevenlabs_tts": (elevenlabs_tts, "Speak text with ElevenLabs into an mp3.",
                        {"voice_id": TEXT, "text": TEXT}, {"model_id": TEXT}),
     "elevenlabs_sound": (elevenlabs_sound, "Generate a sound effect with ElevenLabs.",
-                         {"text": TEXT}, {"duration_seconds": NUMBER}),
+                         {"text": TEXT}, {"duration_seconds": NUMBER, "prompt_influence": NUMBER,
+                                          "model_id": TEXT, "output_format": TEXT}),
     "rime_tts": (rime_tts, "Speak text with Rime into an mp3.",
                  {"speaker": TEXT, "model_id": TEXT, "text": TEXT}, {"speed_alpha": NUMBER}),
     "speechmatics_align": (speechmatics_align, "Upload audio; save word timings as json-v2.",
@@ -342,8 +366,10 @@ TOOLS = {
     "recraft_vectorize": (recraft_vectorize, "Vectorize an image with Recraft.", {"image": TEXT}, {}),
     "recraft_remove_background": (recraft_remove_background, "Remove a background with Recraft.",
                                   {"image": TEXT}, {}),
-    "nanobanana_image": (nanobanana_image, "Generate or edit an image with Gemini.",
-                         {"prompt": TEXT}, {"image": TEXT, "model": TEXT}),
+    "recraft_balance": (recraft_balance, "Save the Recraft account's credit balance.", {}, {}),
+    "nanobanana_image": (nanobanana_image, "Generate or edit an image with Gemini, as jpeg.",
+                         {"prompt": TEXT}, {"image": TEXT, "model": TEXT, "aspect_ratio": TEXT,
+                                            "image_size": TEXT}),
 }
 
 

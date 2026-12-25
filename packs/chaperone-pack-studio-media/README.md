@@ -6,13 +6,14 @@ An MCP server for the media providers of the DuckTyper studios, to run behind
 | Tool | Arguments, besides `out` |
 | --- | --- |
 | `elevenlabs_tts` | `voice_id`, `text`, `model_id`? |
-| `elevenlabs_sound` | `text`, `duration_seconds`? |
+| `elevenlabs_sound` | `text`, `duration_seconds`?, `prompt_influence`?, `model_id`?, `output_format`? |
 | `rime_tts` | `speaker`, `model_id`, `text`, `speed_alpha`? |
 | `speechmatics_align` | `audio`, `language`? |
 | `recraft_image_to_image` | `image`, `prompt`, `strength`, `negative_prompt`?, `style`?, `random_seed`? |
 | `recraft_vectorize` | `image` |
 | `recraft_remove_background` | `image` |
-| `nanobanana_image` | `prompt`, `image`?, `model`? |
+| `nanobanana_image` | `prompt`, `image`?, `model`?, `aspect_ratio`?, `image_size`? (writes jpeg) |
+| `recraft_balance` | none; writes `{"credits": n}` |
 
 `out`, `audio` and `image` are paths relative to `CHAPERONE_MEDIA_ROOT`, with
 no links (symbolic or hard), hidden names or `..`. An output must not exist yet.
@@ -51,7 +52,7 @@ openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
 
 ## What the gate does and does not do
 
-- The shipped policy lets all eight tools run unattended, at most 30 calls a
+- The shipped policy lets all nine tools run unattended, at most 30 calls a
   tool and 2 identical ones a minute. There is no limit on total spend. Set a
   tool to `confirm` or `dry-run` to change that.
 - With `--share-caps`, as above, those counts are shared by every wrapper using
@@ -87,4 +88,4 @@ REST API where the adapter uses the SDK, and `recraft_vectorize` uploads the
 file where the adapter sends a data URL.
 
 The studios still read their keys from `.env` files; this pack changes nothing
-there until they call it.
+there until they call it. [MIGRATING.md](MIGRATING.md) maps each of their calls.
