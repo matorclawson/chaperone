@@ -303,11 +303,23 @@ fn cards(s: &str, out: &mut Vec<Span>) {
     }
 }
 
-/// The query strings of the `https` URLs in `s` whose host is one of `hosts`.
+/// Hosts whose `https` URLs are spared the random-looking-text rule, in part.
+/// Every name is matched exactly.
+#[derive(Debug, Clone, Default)]
+pub struct UrlHosts {
+    /// The query strings of these hosts' URLs, so that signed links work.
+    pub signed_query: Vec<String>,
+    /// The paths of these hosts' URLs, so that permalinks work.
+    pub path: Vec<String>,
+}
+
+/// The paths and the query strings of the `https` URLs in `s` whose host is
+/// listed for that part. A path starts at the `//` before the host, which is
+/// where the text it is part of starts.
 /// A URL counts only when it stands alone, so that one quoted inside another
 /// URL does not, and only when nothing but the host is in its authority: no
 /// user, no port.
-fn queries(s: &str, hosts: &[String]) -> Vec<(usize, usize)> {
+fn url_parts(s: &str, hosts: &UrlHosts) -> Vec<(usize, usize)> {
     let b = s.as_bytes();
     // Only what a signed link is made of. Anything else, such as the bracket
     // that closes a Markdown link, ends the URL.
@@ -319,36 +331,54 @@ fn queries(s: &str, hosts: &[String]) -> Vec<(usize, usize)> {
         }
         let from = at + scheme.len();
         let host_end = run_end(b, from, |c| c.is_ascii_alphanumeric() || b".-".contains(&c));
-        if !hosts.iter().any(|h| h == &s[from..host_end])
-            || !matches!(b.get(host_end), Some(b'/' | b'?'))
-        {
+        let host = &s[from..host_end];
+        let listed = |list: &[String]| list.iter().any(|h| h == host);
+        let (path, query) = (listed(&hosts.path), listed(&hosts.signed_query));
+        if !(path || query) || !matches!(b.get(host_end), Some(b'/' | b'?')) {
             continue;
         }
         let mark = run_end(b, host_end, |c| c != b'?' && url(c));
-        if b.get(mark) == Some(&b'?') {
+        if path && b.get(host_end) == Some(&b'/') {
+            out.push((from - 2, path_end(s, host_end, url)));
+        }
+        if query && b.get(mark) == Some(&b'?') {
             out.push((mark + 1, run_end(b, mark + 1, url)));
         }
     }
     out
 }
 
-/// Replaces every detected secret with `[REDACTED:<kind>]`.
-pub fn redact(s: &str) -> String {
-    redact_allowing(s, &[])
+/// Where the path starting at `from` ends. A path may also hold `;`, `,` and a
+/// few marks that a signed query is not read through. A second URL joined on by
+/// `;` or `,` is not part of it.
+fn path_end(s: &str, from: usize, url: impl Fn(u8) -> bool) -> usize {
+    let b = s.as_bytes();
+    let end = run_end(b, from, |c| c != b'?' && (url(c) || b";,@!$*".contains(&c)));
+    s[from..end]
+        .match_indices([';', ','])
+        .find(|&(i, _)| {
+            let next = &s[from + i + 1..end];
+            next.starts_with("http://") || next.starts_with("https://")
+        })
+        .map_or(end, |(i, _)| from + i)
 }
 
-/// [`redact`], except that the query string of an `https` URL on one of
-/// `signed_url_hosts` is not redacted merely for looking random, so that a
-/// signed link still works. Every other detector applies to it. A random-looking
-/// secret in such a query is shown.
-pub fn redact_allowing(s: &str, signed_url_hosts: &[String]) -> String {
+/// Replaces every detected secret with `[REDACTED:<kind>]`.
+pub fn redact(s: &str) -> String {
+    redact_allowing(s, &UrlHosts::default())
+}
+
+/// [`redact`], except that the parts of `https` URLs that `hosts` names are not
+/// redacted merely for looking random. Every other detector applies to them. A
+/// random-looking secret in such a part is shown.
+pub fn redact_allowing(s: &str, hosts: &UrlHosts) -> String {
     let mut spans = Vec::new();
     pem_blocks(s, &mut spans);
     tokens(s, &mut spans);
-    if !signed_url_hosts.is_empty() {
-        let signed = queries(s, signed_url_hosts);
+    if !(hosts.signed_query.is_empty() && hosts.path.is_empty()) {
+        let spared = url_parts(s, hosts);
         spans.retain(|&(start, end, kind)| {
-            kind != "high-entropy" || !signed.iter().any(|&(a, z)| a <= start && end <= z)
+            kind != "high-entropy" || !spared.iter().any(|&(a, z)| a <= start && end <= z)
         });
     }
     assignments(s, &mut spans);
@@ -384,12 +414,12 @@ fn floor_boundary(s: &str, mut i: usize) -> usize {
 
 /// Redacts, then limits the result to `max_bytes`, marker included.
 pub fn scrub(s: &str, max_bytes: usize) -> String {
-    scrub_allowing(s, max_bytes, &[])
+    scrub_allowing(s, max_bytes, &UrlHosts::default())
 }
 
 /// [`scrub`] with the exception of [`redact_allowing`].
-pub fn scrub_allowing(s: &str, max_bytes: usize, signed_url_hosts: &[String]) -> String {
-    let mut out = redact_allowing(s, signed_url_hosts);
+pub fn scrub_allowing(s: &str, max_bytes: usize, hosts: &UrlHosts) -> String {
+    let mut out = redact_allowing(s, hosts);
     if out.len() <= max_bytes {
         return out;
     }

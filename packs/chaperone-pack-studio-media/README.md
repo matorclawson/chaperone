@@ -1,0 +1,90 @@
+# chaperone-pack-studio-media
+
+An MCP server for the media providers of the DuckTyper studios, to run behind
+`wrap-mcp`. It uses Python's standard library and nothing else.
+
+| Tool | Arguments, besides `out` |
+| --- | --- |
+| `elevenlabs_tts` | `voice_id`, `text`, `model_id`? |
+| `elevenlabs_sound` | `text`, `duration_seconds`? |
+| `rime_tts` | `speaker`, `model_id`, `text`, `speed_alpha`? |
+| `speechmatics_align` | `audio`, `language`? |
+| `recraft_image_to_image` | `image`, `prompt`, `strength`, `negative_prompt`?, `style`?, `random_seed`? |
+| `recraft_vectorize` | `image` |
+| `recraft_remove_background` | `image` |
+| `nanobanana_image` | `prompt`, `image`?, `model`? |
+
+`out`, `audio` and `image` are paths relative to `CHAPERONE_MEDIA_ROOT`, with
+no links (symbolic or hard), hidden names or `..`. An output must not exist yet.
+This assumes that only you can rename or move the folders under the root and
+those holding it: a folder moved out while a call has it open takes that call's
+files with it. The result is the output's size and SHA-256, with the
+input's SHA-256 where there is one; `speechmatics_align` writes the json-v2
+transcript to `out`.
+
+## Run it
+
+```sh
+export CHAPERONE_MEDIA_ROOT=/absolute/path/to/episode
+chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
+  python3 /absolute/path/to/launch.py elevenlabs rime
+```
+
+Name only the providers the job needs; with none, all five keys are required.
+`chaperone call` takes `--receipts-v2` too.
+
+### Keys
+
+No key is read from a file. `launch.py` takes each one from the environment or,
+if it is not there, from the macOS Keychain item `ducktyper.<variable>`:
+`ELEVENLABS_API_KEY`, `RIME_API_KEY`, `SPEECHMATICS_API_KEY`,
+`RECRAFT_API_KEY`, and `GEMINI_API_KEY` for `nanobanana`.
+
+With OpenPassword, start Chaperone through it, after its owner approves:
+
+```sh
+openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
+  --purpose "speak an episode" -- \
+  chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
+  python3 /absolute/path/to/launch.py rime
+```
+
+## What the gate does and does not do
+
+- The shipped policy lets all eight tools run unattended, at most 30 calls a
+  tool and 2 identical ones a minute. There is no limit on total spend. Set a
+  tool to `confirm` or `dry-run` to change that.
+- With `--share-caps`, as above, those counts are shared by every wrapper using
+  the same policy file. Without it each wrapper process counts alone, and a
+  restart forgets.
+- A receipt's input hash covers the arguments, so paths, not file contents. The
+  result's hashes cover the contents.
+- A provider's answer counts only if it is complete: a cut one, or one that
+  ends only when the connection does, is `uncertain` for a request that was
+  sent with a body.
+- If a request may have reached a provider and no answer came back, the server
+  ends without replying, and the v2 receipt says `uncertain`. Start it again;
+  do not repeat the call without checking with the provider. Calls still
+  waiting then are recorded as uncertain too.
+- Once a provider has accepted a request, any later failure is `uncertain` too:
+  an oversized or unreadable answer, a failed download or a failed write. So is
+  an HTTP 408 or 5xx answer to a sent request. The server's stderr says which,
+  with the Speechmatics job id where there is one. Check the provider's history
+  or usage page before repeating.
+- Any other HTTP error status is a `tool-error`.
+- Outputs and the folders made for them are readable by you alone (modes 0600
+  and 0700, less your umask). Existing folders keep their modes.
+- This keeps keys out of files, results and the model's context. It does not
+  stop a process run by you from reading the Keychain or calling a provider
+  directly.
+
+## Not yet verified
+
+The tests replace the network and `security`. No call has been made to a real
+provider, and no real Keychain item has been read. The request shapes follow
+the adapters in dt-animationstudio, except that `speechmatics_align` calls the
+REST API where the adapter uses the SDK, and `recraft_vectorize` uploads the
+file where the adapter sends a data URL.
+
+The studios still read their keys from `.env` files; this pack changes nothing
+there until they call it.

@@ -158,6 +158,15 @@ against a real Keychain item here.
   including one the server puts there. Every other rule still applies, so a link
   whose query holds a `token=` or a known key prefix is still redacted.
   `chaperone run` ignores the setting.
+- A tool's `allowed_url_path_hosts: www.instagram.com,youtu.be` does the same
+  for the path of an `https` URL, so that a permalink arrives whole. Hosts are
+  matched exactly, so list `www.` names too. A path runs through `;` and `,`, so
+  text joined to a link by one of them counts as part of it. A secret that only looks random,
+  in such a path, reaches the model.
+- The same rule redacts some long file paths and URL paths, such as a permalink,
+  and `signed_url_hosts` does not cover those. This is deliberate: a secret can
+  look like a path. A tool that must hand something back should return a short
+  id or a hash.
 - Image and audio blocks cannot be scanned, so they are withheld unless you
   pass `--pass-media`. Passed media still counts toward the output
   ceiling; a result over it loses its media, so raise `max_output_bytes` for
@@ -180,9 +189,13 @@ against a real Keychain item here.
   machine syncs were slower and these figures were often exceeded.
 - A receipt chain detects edits inside the log. Detecting a cut-off tail or a
   full rewrite needs the head hash kept somewhere else.
-- `--receipts-v2`, on `wrap-mcp`, `run` and `gate`, writes the proposed v2
+- `--receipts-v2`, on `wrap-mcp`, `run`, `call` and `gate` (and on `mcp-to-cli`
+  and `wrap-skill`, for the calls their commands make), writes the proposed v2
   receipts, which name each
-  attempt and record calls left unanswered as uncertain. It is off by default,
+  attempt and record calls left unanswered as uncertain. A
+  tool result then carries its attempt's id in
+  `_meta["ac.zeo.chaperone/attempt_id"]`, covered by the output hash; `call`
+  prints only the content, so it does not show it. It is off by default,
   and a log holds one version. `run` records a command that could not be started as
   not dispatched, and one that timed out or was ended by a signal as uncertain.
   A message that could not be queued for the server

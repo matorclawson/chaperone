@@ -178,3 +178,36 @@ time.sleep(120)
     assert!(!alive.status.success(), "the server is still running");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_compiled_command_writes_v2_receipts_when_compiled_to() {
+    let dir = scratch("mcp-v2");
+    let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["mcp-to-cli", "--name", "mail", "--receipts-v2", "--out"])
+        .arg(dir.join("out"))
+        .arg("--policy")
+        .arg(dir.join("chaperone.yaml"))
+        .args(["--", "python3", "-I"])
+        .arg(dir.join("server.py"))
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out).1);
+    let out = Command::new(dir.join("out/mcp"))
+        .args(["send", r#"{"to":"a"}"#])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out).1);
+    let logs = dir.join(if cfg!(target_os = "macos") {
+        "Library/Logs/ac.zeo/chaperone"
+    } else {
+        ".local/state/chaperone"
+    });
+    let written: String = std::fs::read_dir(logs)
+        .unwrap()
+        .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+        .collect();
+    assert!(written.contains(r#""outcome":"completed""#), "{written}");
+    assert!(written.contains("side-effect-receipt/v2"), "{written}");
+}

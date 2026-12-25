@@ -39,7 +39,8 @@ bindings:
 	&& CHAPERONE_BIN="$$bin" PYTHONPATH=bindings/python python3 -B -m unittest discover -s bindings/python/tests \
 	&& CHAPERONE_BIN="$$bin" python3 -B -m unittest discover -s packs/chaperone-pack-social \
 	&& CHAPERONE_BIN="$$bin" node --test bindings/js/test/index.test.js \
-	&& CHAPERONE_BIN="$$bin" python3 -B -m unittest discover -s packs/chaperone-sink-dostoevsky
+	&& CHAPERONE_BIN="$$bin" python3 -B -m unittest discover -s packs/chaperone-sink-dostoevsky \
+	&& CHAPERONE_BIN="$$bin" python3 -B -m unittest discover -s packs/chaperone-pack-studio-media
 
 # The same again with the target directory somewhere else.
 bindings-elsewhere:
