@@ -20,6 +20,12 @@ tools:
     mode: deny
   youtube_playlist_add:
     mode: confirm
+  x_post:
+    mode: confirm
+  linkedin_post:
+    mode: confirm
+  instagram_publish:
+    mode: confirm
   # Publishes nothing: it can only stop an unused key from ever publishing.
   publish_close:
     mode: allow-write
