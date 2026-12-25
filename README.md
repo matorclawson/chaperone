@@ -59,7 +59,8 @@ proxy's. Know these:
 ## A skill's scripts behind the gate
 
 ```sh
-chaperone wrap-skill ./mail-skill --out ./mail-gated --policy chaperone.yaml
+chaperone wrap-skill ./mail-skill --name mail-gated --out ./mail-gated \
+  --policy chaperone.yaml
 ./mail-gated/skill send.sh "a@example.com"
 ```
 
@@ -98,16 +99,21 @@ agy    mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx so
 
 **Skills.** `wrap-skill` and `mcp-to-cli` write `name` and `description` only.
 The name is lowercase letters, digits and single hyphens, up to 64; name `--out`
-the same. Claude Code looks in `~/.claude/skills/` and `.claude/skills/`, Codex
-in `~/.agents/skills/` and `.agents/skills/`.
+the same. They are found in:
+
+| Agent | For one project | For the user |
+| --- | --- | --- |
+| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| Codex | `.agents/skills/` | `~/.agents/skills/` |
+| Agy | `.agents/skills/` (also `.agent/`, `_agents/`, `_agent/`) | `~/.gemini/config/skills/` |
 
 **`HOME` matters.** Without `--policy`, the policy is read from under `HOME`, and
 the repeat and rate caps of `run`, `call` and `gate` are always counted there. An
 agent started with its own `HOME` gets its own counts, and `--policy` does not
 change that.
 
-These commands were read from each tool's `--help`, not run against the agents,
-and Agy's skill folders have not been checked.
+These commands were read from each tool's `--help`, not run against the agents.
+No skill was loaded in any of them to check the folders.
 
 ## Secrets from OpenPassword
 
