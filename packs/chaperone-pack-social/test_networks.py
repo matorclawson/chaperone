@@ -124,6 +124,12 @@ class Bluesky(Network):
                      "http://localhost", "https://..."):
             self.assertEqual(bluesky.facets(text), [], text)
 
+    def test_a_straight_quote_closes_only_what_it_opened(self):
+        for text, url in (("Read 'https://example.com/path's notes", "https://example.com/path"),
+                          ("see https://example.com/O'Brien.", "https://example.com/O'Brien")):
+            (facet,) = bluesky.facets(text)
+            self.assertEqual(facet["features"][0]["uri"], url, text)
+
     def test_only_the_record_can_leave_a_key_unknown(self):
         args = {"text": "hi", "media": ["a.png"], "media_sha256": [digest(PNG)]}
         for part in ("createSession", "uploadBlob"):
