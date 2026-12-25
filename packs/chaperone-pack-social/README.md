@@ -1,7 +1,7 @@
 # chaperone-pack-social
 
-The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. Every tool below exists, except that
+The publish contract for `youtube`, `linkedin`, `instagram`, `x` and `bluesky`,
+and the ledger that makes a repeated call safe. Every tool below exists, except that
 `instagram_publish` publishes Reels only. **All of it has run against a faked
 network only: nothing has been published with it, and no credential read.**
 
@@ -26,6 +26,7 @@ The other networks take a ready access token, and this pack does not renew it:
 | --- | --- | --- | --- |
 | X | `X_ACCESS_TOKEN` (OAuth 2.0 user token; `tweet.write`, `users.read`, `media.write`) | | two hours unless issued with `offline.access`, by X's documentation |
 | LinkedIn | `LINKEDIN_ACCESS_TOKEN` (`w_member_social` or `w_organization_social`) | `LINKEDIN_AUTHOR`, the person or organization URN; `LINKEDIN_VERSION`? (default `202611`) | not confirmed here |
+| Bluesky | `BLUESKY_APP_PASSWORD`, an app password, never the account one | `BLUESKY_IDENTIFIER`, the handle. The account must be on `bsky.social` | until revoked |
 | Instagram | `INSTAGRAM_ACCESS_TOKEN` (Facebook Login; the Instagram Login kind cannot upload a file) | `INSTAGRAM_USER_ID` | chosen when the token is configured |
 
 ## Call
@@ -43,6 +44,7 @@ An MCP server over stdio, run as
 | `linkedin_post` | `author` (URN), `text`, `media`? (one image or mp4), `media_sha256`?, `title`? |
 | `instagram_publish` | `user_id`, `kind` (`reel`), `caption`, `media` (one mp4), `media_sha256` |
 | `x_post` | `user_id`, `text`, `media`? (up to 4 images, or one mp4), `media_sha256`?, `reply_to`? (for threads) |
+| `bluesky_post` | `did` (the account's), `text`, `media`? (up to 4 images, 2,000,000 bytes each), `media_sha256`?, `media_alt`? |
 
 - `account` is a configured name, never a token or a network id.
 - Media are paths under `CHAPERONE_MEDIA_ROOT` on the same machine. `media` is a
@@ -72,7 +74,7 @@ seen. A caller's timeout must also cover the approval and the upload.
 
 ## The other networks
 
-On all three, media is uploaded first and **nothing is public until the last
+On the other four, media is uploaded first and **nothing is public until the last
 request**. A failure before it is `not_started`, so the same key can be used
 again; an upload the network took is left unused there. Only that last request
 can leave a key `unknown`.
@@ -88,7 +90,8 @@ can leave a key `unknown`.
 
 Not checked against the live services, and not all of it against their
 documentation: LinkedIn's image upload request, a person as LinkedIn author
-(its examples use organizations), and X's limits for images.
+(its examples use organizations), and X's limits for images. Bluesky's requests
+follow its published lexicons and were not run against it.
 
 ## Outcome
 
@@ -108,6 +111,11 @@ receipt says `uncertain`. Start it again and ask `publish_status`.
 this JSON, such as a refusal by the gate. Calling again with the same key is
 safe in every case: it returns what the ledger holds, or runs the call if it
 never started. A new key for an `unknown` post can publish it twice.
+
+**Bluesky.** URLs in `text` are made clickable; mentions, hashtags, replies and
+video are not built. An image is uploaded as it is, **with any location or camera
+data in it**, so strip that first. The server enforces the 300-grapheme limit, and
+a post it rejects uses up its key.
 
 ## Status
 
@@ -218,17 +226,18 @@ has not been tried inside any of the three.
 
 ## Before live use
 
-- **The shipped policy denies `x_post`, `linkedin_post` and
-  `instagram_publish`.** Set one to `confirm` to use it.
-- For those three the destination is in what you approve: `author` and
-  `user_id` must match the server's settings, and X is asked whose the token is.
+- **The shipped policy denies `x_post`, `linkedin_post`, `instagram_publish`
+  and `bluesky_post`.** Set one to `confirm` to use it.
+- For those four the destination is in what you approve: `author` and
+  `user_id` must match the server's settings, X is asked whose the token is, and
+  the Bluesky login must answer with the approved `did`.
   For YouTube every call names `channel_id`, and the token must be for it. That
   check reads the channel, which the upload scope alone does not allow: the
   refresh token needs `youtube.force-ssl` or `youtube.readonly` too. The check says whose the
   token is, not that each `video_id` or `playlist_id` belongs to that channel;
   that is left to YouTube.
-- **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
-  Instagram. It has not been established from their documentation, and releasing
+- **That unposted uploads stay unposted is assumed,** for X, LinkedIn,
+  Instagram and Bluesky. It has not been established from their documentation, and releasing
   a key after a failed upload rests on it.
 
 ## Open
