@@ -164,9 +164,16 @@ sign. Know these:
 - One statement runs one call. A `<hash>.used` file in the folder says it was
   used, even if the call then failed.
 - It needs `--receipts-v2`; the receipt names the approval, signer and key.
-- **The policy and signers file must not be writable by the user the agent runs
-  as.** Otherwise the agent can rewrite either and approve itself. The same user
-  could also delete a `.used` file and run that call again while it is valid.
+- **The supported set-up runs Chaperone as a different user from the agent.**
+  The policy, the signers file and the approval folder, and every folder above
+  them, must be ones the agent's user cannot write, by ownership, mode or ACL.
+  Chaperone's user needs to write the approval folder; the operator puts
+  statements there. Every instance that serves the same tools must share that one
+  folder.
+- **Under one shared user there is no one-use guarantee.** The agent could delete
+  a `.used` file, rewrite the policy, or run the server without Chaperone.
+- A signers file or folder that group or others can write is refused. That is a
+  catch for mistakes, not proof of the boundary above.
 - A signature only shows that the key was used. Keep the private key where the
   agent cannot use it. Nothing here requires or checks a touch on a hardware key.
 - What is signed is the arguments. A file they name can change afterwards unless

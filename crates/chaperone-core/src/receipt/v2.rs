@@ -271,6 +271,10 @@ impl Attempts {
         if previous.is_some_and(|a| a.identity != identity) {
             return Err("attempt identity changed");
         }
+        // A statement stands in for asking, so its intent is the first record.
+        if approved != 0 && previous.is_some() {
+            return Err("a signed approval must start its attempt");
+        }
         let follows = match (previous.map(|a| a.state), phase) {
             (None, "gate" | "intent") => true,
             (Some(State::AwaitingConfirmation), "gate") => outcome == "denied",

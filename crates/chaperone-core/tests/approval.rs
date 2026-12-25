@@ -1,6 +1,7 @@
 //! Signed approval, with the system's own `ssh-keygen`.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -42,12 +43,18 @@ impl Dir {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("approvals")).unwrap();
         let dir = Self(dir);
+        dir.mode("approvals", 0o700);
         for key in ["operator", "stranger"] {
             keygen(&["-q", "-t", "ed25519", "-N", "", "-f", &dir.path(key)]);
         }
         let public = fs::read_to_string(dir.0.join("operator.pub")).unwrap();
         fs::write(dir.0.join("signers"), format!("operator {public}")).unwrap();
+        dir.mode("signers", 0o600);
         dir
+    }
+
+    fn mode(&self, name: &str, mode: u32) {
+        fs::set_permissions(self.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
     }
 
     fn path(&self, name: &str) -> String {
@@ -172,6 +179,12 @@ fn anything_doubtful_is_denied_and_uses_nothing() {
     assert!(!ran && said.contains("--receipts-v2"), "{said}");
 
     fs::write(&file, signed).unwrap();
+    for (name, open, shut) in [("signers", 0o620, 0o600), ("approvals", 0o702, 0o700)] {
+        dir.mode(name, open);
+        let (ran, said) = publish(&mut dir.gate("open.jsonl", true), 1, arguments);
+        assert!(!ran && said.contains("others can write"), "{said}");
+        dir.mode(name, shut);
+    }
     assert!(publish(&mut gate, 1, arguments).0);
 }
 
@@ -186,4 +199,33 @@ fn signed_approval_is_only_for_a_confirm_tool_with_both_files() {
         let text = format!("version: 1\ntools:\n  t:\n    {rule}\n");
         assert!(Policy::parse(&text).is_err(), "{rule}");
     }
+}
+
+#[test]
+fn a_signed_intent_cannot_follow_a_question() {
+    use chaperone_core::approval::Signed;
+    use chaperone_core::receipt::{new_attempt_id, Outcome, Step};
+
+    let dir = Dir::new("order");
+    let mut writer = ReceiptWriter::open_v2(&dir.0.join("a.jsonl")).unwrap();
+    let attempt = new_attempt_id().unwrap();
+    let signed = Signed {
+        approval_id: "a".into(),
+        signer_id: "operator".into(),
+        key_fingerprint_sha256: format!("SHA256:{}", "A".repeat(43)),
+        signed_payload_sha256: "0".repeat(64),
+        verified_at_utc: "2026-01-01T00:00:00Z".into(),
+    };
+    let mut step = |outcome| {
+        writer.append_step(&Step {
+            attempt: &attempt,
+            tool: "publish",
+            input: b"{}",
+            outcome,
+            duration_ms: 0,
+        })
+    };
+    step(Outcome::AwaitingConfirmation).unwrap();
+    assert!(step(Outcome::Approved(&signed)).is_err());
+    step(Outcome::Authorized).unwrap();
 }

@@ -5,6 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -76,8 +77,14 @@ pub fn verify_and_consume(
     let signature = dir.join(format!("{input_sha256}.json.sig"));
     let bytes = read(&statement, MAX_STATEMENT).map_err(|why| format!("the statement {why}"))?;
     read(&signature, MAX_SIGNATURE).map_err(|why| format!("the signature {why}"))?;
-    if !fs::metadata(signers).is_ok_and(|m| m.is_file()) {
-        return Err("the signers file is missing".into());
+    // Not proof that the agent cannot write them: see the README. It catches a
+    // set-up that plainly lets others.
+    match fs::metadata(signers) {
+        Ok(m) if m.is_file() && m.permissions().mode() & 0o022 == 0 => {}
+        _ => return Err("the signers file is missing or others can write it".into()),
+    }
+    if !fs::metadata(dir).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o022 == 0) {
+        return Err("the approval folder is missing or others can write it".into());
     }
 
     let text = std::str::from_utf8(&bytes).map_err(|_| "the statement is not UTF-8")?;

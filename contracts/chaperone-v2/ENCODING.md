@@ -31,7 +31,7 @@ An intent without a result is unresolved on restart, even if the runtime might h
 
 ## Signed approval
 
-A call approved by a signed statement, not at a terminal, has no `gate` record. Its `intent` record carries all of `approval_id`, `signer_id`, `key_fingerprint_sha256` (as `ssh-keygen -l` prints it), `signed_payload_sha256` (over the statement file's bytes), `verified_at_utc` and `namespace` (`chaperone-approval-v1`). No other record has any of them. Signatures and keys are never recorded.
+A call approved by a signed statement, not at a terminal, has no `gate` record: its `intent` is the first record of the attempt, and a reader refuses it anywhere else. That record carries all of `approval_id`, `signer_id`, `key_fingerprint_sha256` (as `ssh-keygen -l` prints it), `signed_payload_sha256` (over the statement file's bytes), `verified_at_utc` and `namespace` (`chaperone-approval-v1`). No other record has any of them. Signatures and keys are never recorded.
 
 ## Fixture
 
