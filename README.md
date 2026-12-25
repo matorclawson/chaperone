@@ -112,8 +112,19 @@ the repeat and rate caps of `run`, `call` and `gate` are always counted there. A
 agent started with its own `HOME` gets its own counts, and `--policy` does not
 change that.
 
-These commands were read from each tool's `--help`, not run against the agents.
-No skill was loaded in any of them to check the folders.
+**What was run.** On 2026-12-25, on macOS, a stand-in MCP server behind
+`wrap-mcp` was called from Claude Code 2.1.358 (`claude -p` with
+`--mcp-config`) and Codex 0.167.1 (`codex exec` with `-c` overrides). In both,
+an allowed call returned with its password redacted, a tool the policy did not
+list was refused without reaching the server, and the receipts verified.
+
+`codex exec` cancelled both calls before they reached Chaperone until the
+server was given `default_tools_approval_mode="approve"`. That turns off Codex's
+own question for every tool of that server and leaves the decision to the
+policy, so set it only on a server entry that goes through `wrap-mcp`.
+
+The `mcp add` commands above were read from each tool's `--help` and not run.
+Agy was not tried, and no skill was loaded in any agent to check the folders.
 
 ## Secrets from OpenPassword
 
