@@ -103,6 +103,30 @@ class X(Network):
             self.assertEqual(self.post("x_post", f"lost{number}", text="hi")["state"], "unknown")
             self.assertEqual(len(self.sent), 1)
 
+    def test_a_malformed_processing_reply_leaves_the_key_free(self):
+        args = {"text": "hi", "media": ["v.mp4"], "media_sha256": [digest(MP4)]}
+        for delay in ("soon", None, [1], {}):
+            bad = reply({"data": {"processing_info": {"state": "pending",
+                                                      "check_after_secs": delay}}})
+            self.network([("/finalize", bad)] + X_ROUTES)
+            self.assertEqual(self.post("x_post", **args)["state"], "not_started", delay)
+            self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
+        self.network(X_ROUTES)
+        self.assertEqual(self.post("x_post", **args)["state"], "published")
+
+    def test_a_file_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(X_ROUTES)
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            result = self.post("x_post", text="hi", media=["v.mp4"], media_sha256=[digest(MP4)])
+        self.assertEqual(result["state"], "published")
+        self.assertIn(MP4, self.sent[1][3])
+
     def test_bad_posts_send_nothing(self):
         self.network([])
         for fields in (
@@ -155,6 +179,25 @@ class LinkedIn(Network):
             self.assertEqual(uploaded, data)
             self.assertEqual(json.loads(self.sent[-1][3])["content"]["media"]["id"], urn)
 
+    def test_a_video_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(self.routes())
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            result = self.post("linkedin_post", text="hi", media=["v.mp4"],
+                               media_sha256=[digest(MP4)])
+        self.assertEqual(result["state"], "published")
+        self.assertEqual(b"".join(s[3] for s in self.sent if "/up/" in s[1]), MP4)
+
+    def test_hashtags_with_punctuation(self):
+        for text, sent in (("#rust2026", "#rust2026"), ("#prof_rod", "#prof\\_rod"),
+                           ("#a-b.", "#a-b."), ("C# (x)", "C\\# \\(x\\)")):
+            self.assertEqual(linkedin.commentary(text), sent)
+
     def test_the_token_goes_to_no_other_host(self):
         elsewhere = reply({"value": {"image": "urn:li:image:I1",
                                      "uploadUrl": "https://linkedin.com.example.org/up"}})
@@ -203,6 +246,18 @@ class Instagram(Network):
         self.network([("media_publish", TimeoutError())] + self.ROUTES)
         with self.assertRaises(server.Uncertain):
             self.reel("k2")
+
+    def test_a_video_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(self.ROUTES)
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            self.assertEqual(self.reel()["state"], "published")
+        self.assertEqual(self.sent[1][3], MP4)
 
     def test_images_are_not_built(self):
         self.network([])

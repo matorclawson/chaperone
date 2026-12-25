@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,8 @@ VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
 PLAYLIST_ITEMS = "https://www.googleapis.com/youtube/v3/playlistItems"
 SECURITY = "/usr/bin/security"
 TIMEOUT = 300
+# Set once the request that publishes is on its way.
+PUBLISHING = False
 SECRETS = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
 
 
@@ -155,16 +158,27 @@ class Checked:
         return block
 
 
-def approved(file, size, sha256):
-    """Refuses, before anything is sent, a file other than the approved one."""
+def approved(opened, file, size, sha256):
+    """A private copy of the approved file, or a refusal before anything is sent.
+
+    What is uploaded is the copy, which has no name, so a later change to the
+    file cannot reach the network.
+    """
     if not size:
-        raise NotSent("the video is empty")
-    found = hashlib.sha256()
-    while block := file.read(1024 * 1024):
-        found.update(block)
-    if found.hexdigest() != sha256:
-        raise NotSent("the video is not the one that was approved")
-    file.seek(0)
+        raise NotSent("the media is empty")
+    found, left = hashlib.sha256(), size
+    try:
+        copy = opened.enter_context(tempfile.TemporaryFile())
+        while left and (block := file.read(min(1024 * 1024, left))):
+            copy.write(block)
+            found.update(block)
+            left -= len(block)
+        copy.seek(0)
+    except OSError:
+        raise NotSent("cannot make a copy of the media") from None
+    if left or found.hexdigest() != sha256:
+        raise NotSent("the media is not the one that was approved")
+    return copy
 
 
 # What the other networks' modules use, besides the above.
@@ -202,6 +216,8 @@ def field(answer, *path):
 
 def final(url, headers, body):
     """The one request that publishes."""
+    global PUBLISHING
+    PUBLISHING = True
     try:
         return send("POST", url, headers, body)
     except urllib.error.HTTPError as error:
@@ -244,8 +260,7 @@ def approved_media(opened, name, sha256, limit):
     file, size = opened.enter_context(media(name))
     if size > limit:
         raise NotSent(f"the media is over {limit} bytes")
-    approved(file, size, sha256)
-    return file, size
+    return approved(opened, file, size, sha256), size
 
 
 def blocks(file, size, sha256, amount):
@@ -306,6 +321,8 @@ def upload(token, args, file, size):
     target = urllib.parse.urlsplit(session)
     if target.scheme != "https" or target.hostname != "www.googleapis.com":
         raise NotSent("YouTube gave no upload address")
+    global PUBLISHING
+    PUBLISHING = True
     try:
         _, data = send("PUT", session, dict(auth, **{
             "Content-Type": "video/mp4", "Content-Length": str(size),
@@ -393,8 +410,10 @@ def whole(name, sha256, limit):
 
 def post_small(url, token, content_type, body, method="POST"):
     """One request that changes a video. The answer, or why there is none."""
+    global PUBLISHING
     headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type,
                "Content-Length": str(len(body))}
+    PUBLISHING = True
     try:
         _, data = send(method, url, headers, body)
         return json.loads(data)
@@ -420,6 +439,8 @@ def publish(tool, args, local, prepare):
     everything that can fail without publishing and returns the call that
     publishes, which gives back the outcome.
     """
+    global PUBLISHING
+    PUBLISHING = False
     path, key = database(), args["idempotency_key"]
     content = ledger.digest(tool, {k: v for k, v in args.items() if k not in local}, [])
     try:
@@ -439,6 +460,14 @@ def publish(tool, args, local, prepare):
                     result = {"state": "failed", "reason": str(error)}
                     post.record(result)
                     return result
+                except Uncertain:
+                    raise
+                except Exception as error:
+                    if PUBLISHING:
+                        raise
+                    # Such as a reply shaped as nothing expects.
+                    post.release()
+                    raise NotSent(f"failed before publishing: {type(error).__name__}") from None
                 try:
                     post.record(result)
                 except (OSError, sqlite3.Error):
@@ -457,8 +486,8 @@ def youtube_upload(args):
     check(args)
 
     def prepare(opened):
-        file, size = opened.enter_context(media(args["video"]))
-        approved(file, size, args["video_sha256"])
+        original, size = opened.enter_context(media(args["video"]))
+        file = approved(opened, original, size, args["video_sha256"])
         token = access_token(args["account"])
 
         def run():

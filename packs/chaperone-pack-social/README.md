@@ -50,9 +50,9 @@ An MCP server over stdio, run as
 - `idempotency_key`: 1 to 128 of `A-Za-z0-9_.:-`, one for each post, target and
   revision. Store it before the first call.
 - `video_sha256` binds the approval to the contents. An empty file or one that
-  differs is refused before anything is sent. One that changes during the upload
-  has its last block held back and is left `unknown`: Google's resumable upload
-  guide does not say that an incomplete upload creates no video.
+  differs is refused before anything is sent. Uploads send a private copy made
+  while checking it, so a later change to the file does not reach the network.
+  The copy needs as much free space as the file, in the temporary folder.
 - Scheduling stays with the caller.
 
 `youtube_update` reads the video and at once sends back what it does not change,
@@ -78,7 +78,9 @@ again; an upload the network took is left unused there. Only that last request
 can leave a key `unknown`.
 
 - LinkedIn's markup characters in `text` are escaped, so the post reads as you
-  approved it. `#hashtag` stays a hashtag. Mentions are not supported.
+  approved it, except that `#` before a letter or digit is left to make a
+  hashtag. A hashtag with `_` is sent as `#a\_b`; whether LinkedIn keeps it
+  whole is not known. Mentions are not supported.
 - A LinkedIn post over about 1,800 characters, like a long YouTube description,
   does not fit the approval prompt.
 - LinkedIn video waits until LinkedIn reports it processed. If the token may not
@@ -183,6 +185,16 @@ verifies the operator's approval of the exact post before it runs. Proposed:
 
 `chaperone-maintainer` owns the core change. A short-lived OpenPassword grant
 bound to the same digest is the other form the ruling allows.
+
+## Before live use
+
+- **The destination is not fully in what you approve.** The call shows the
+  account's name. The LinkedIn author, the Instagram user and the token behind a
+  name come from the environment, so whoever controls the environment controls
+  where an approved post goes.
+- **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
+  Instagram. It has not been established from their documentation, and releasing
+  a key after a failed upload rests on it.
 
 ## Open
 
