@@ -22,10 +22,10 @@ chaperone call elevenlabs_tts --receipts-v2 \
 
 | Today (under `packages/`) | Tool | Change for the caller |
 | --- | --- | --- |
-| `voice/src/adapters/tts-elevenlabs.ts` | `elevenlabs_tts` | same voice settings and default model |
-| `voice/src/adapters/tts-rime.ts` | `rime_tts` | resolve the speaker and model first; keep the bracketed-prefix guard |
-| `voice/src/adapters/asr-speechmatics.ts` | `speechmatics_align` | the result is the json-v2 file; map it as `mapResults` does |
-| `voice/src/scripts/generate-ambient.mjs` | `elevenlabs_sound` | pass its four settings |
+| `audio/voice/src/adapters/tts-elevenlabs.ts` | `elevenlabs_tts` | same voice settings and default model |
+| `audio/voice/src/adapters/tts-rime.ts` | `rime_tts` | resolve the speaker and model first; keep the bracketed-prefix guard |
+| `audio/voice/src/adapters/asr-speechmatics.ts` | `speechmatics_align` | the result is the json-v2 file; map it as `mapResults` does |
+| `audio/voice/src/scripts/generate-ambient.mjs` | `elevenlabs_sound` | pass its four settings |
 | `cast-art-pipeline/.../recraftImageAdapter.ts` | `recraft_image_to_image` | keep its identity-lock checks; the pack accepts any strength from 0 to 1 |
 | `cast-art-pipeline/.../recraftRemoveBackgroundAdapter.ts` | `recraft_remove_background` | a file in, a file out |
 | `cast-art-pipeline/.../recraftVectorizeAdapter.ts` | `recraft_vectorize` | keep the padding, cropping and genuine-vector check |
