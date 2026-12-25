@@ -28,6 +28,8 @@ tools:
     mode: deny
   instagram_publish:
     mode: deny
+  bluesky_post:
+    mode: deny
   # Publishes nothing: it can only stop an unused key from ever publishing.
   publish_close:
     mode: allow-write
