@@ -32,5 +32,11 @@ export type JsonValue =
  */
 export declare function harden<A extends unknown[]>(
   fn: (...args: A) => unknown,
-  options?: Options & { tool?: string; policy?: string; receipts?: string },
+  options?: Options & {
+    tool?: string;
+    policy?: string;
+    receipts?: string;
+    /** Write v2 receipts, which signed approval needs. */
+    receiptsV2?: boolean;
+  },
 ): (...args: A) => Promise<JsonValue>;

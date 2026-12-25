@@ -23,7 +23,10 @@ def send_email(to, subject, body): ...
 The repeat and rate caps count across runs of your program, in a file under
 `HOME` for each policy file. The policy names it `send_email`. A call that is not allowed raises `Refused`
 without running; an exception from the function becomes `ToolError` with its
-message redacted. Arguments, defaults included, and return values must be JSON
+message redacted. `receipts_v2=True` (`receiptsV2: true` in JavaScript) writes v2 receipts, which
+signed approval needs; its hash is over the arguments by name in Python and over
+`{"args":[...]}` in JavaScript, and the refusal prints it.
+Arguments, defaults included, and return values must be JSON
 values, so a tuple comes back as a list. An interrupted call is recorded as a
 tool error, though it may have taken effect. Redacting by field name can change a value's type. Async
 and generator functions are refused. Approval prompts need a terminal.
