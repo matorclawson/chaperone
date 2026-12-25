@@ -21,6 +21,33 @@ fn plain(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
+/// Checks a name for a generated `SKILL.md` against the Agent Skills rules
+/// (<https://agentskills.io/specification>), so that every harness that follows
+/// them takes the skill. The rules also want the folder to carry the name;
+/// some harnesses accept another, so that only warns.
+pub(crate) fn skill_name(name: &str, out: &Path) -> Result<(), String> {
+    let good = !name.is_empty()
+        && name.len() <= 64
+        && name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        });
+    if !good {
+        return Err(format!(
+            "{name:?} is not a skill name: give --name in lowercase letters, digits and single hyphens, up to 64"
+        ));
+    }
+    if out.file_name().and_then(|n| n.to_str()) != Some(name) {
+        eprintln!(
+            "chaperone: the folder of a skill should be named `{name}`; some agents may not load {}",
+            out.display()
+        );
+    }
+    Ok(())
+}
+
 /// The executable files directly under `scripts/`, by name.
 fn scripts(skill: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let dir = skill.join("scripts");
@@ -99,9 +126,7 @@ pub fn wrap(args: &[&str], usage: &str) -> Result<(), String> {
         let dir = skill.file_name().and_then(|n| n.to_str());
         dir.unwrap_or("").to_string()
     });
-    if !plain(&name) {
-        return Err("give --name in letters, digits, _ . -".into());
-    }
+    skill_name(&name, &out)?;
     let policy = match policy {
         Some(path) => {
             Policy::load(&path).map_err(|e| e.to_string())?;

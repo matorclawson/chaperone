@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::skill::skill_name;
 use chaperone_core::scrub;
 use chaperone_core::value::Json;
 
@@ -364,9 +365,7 @@ pub fn compile(args: &[&str], usage: &str) -> Result<(), String> {
         let dir = out.file_name().and_then(|n| n.to_str());
         dir.unwrap_or("").to_string()
     });
-    if !plain_name(&name) || name.contains('/') {
-        return Err("give --name in letters, digits, _ . -".into());
-    }
+    skill_name(&name, &out)?;
     // The command is written into the script as it is. A file's path can look
     // random enough to pass for a secret, so an existing one is not examined.
     let words: Vec<&str> = server

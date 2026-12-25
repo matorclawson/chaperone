@@ -216,3 +216,44 @@ fn v2_receipts_are_written_when_the_command_asks_for_them() {
         .collect();
     assert!(written.contains("side-effect-receipt/v2"), "{written}");
 }
+
+#[test]
+fn only_names_every_harness_takes_are_written() {
+    let dir = Dir::new("harness");
+    dir.script("say.sh", "true", 0o755);
+    let wrap = |name: &str, out: &str| {
+        Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["wrap-skill", "it's a skill", "--name", name, "--out", out])
+            .current_dir(&dir.0)
+            .output()
+            .unwrap()
+    };
+    let long = "a".repeat(65);
+    for bad in [
+        "Mail", "my_mail", "mail.v2", "-mail", "mail-", "a--b", &long,
+    ] {
+        let made = wrap(bad, "refused");
+        assert_eq!(made.status.code(), Some(2), "{bad}: {made:?}");
+    }
+    assert!(!dir.0.join("refused").exists());
+
+    let made = wrap("mail-2", "mail-2");
+    assert!(made.status.success() && made.stderr.is_empty(), "{made:?}");
+    let guide = fs::read_to_string(dir.0.join("mail-2/SKILL.md")).unwrap();
+    // The two fields every harness reads, and nothing else.
+    let front: Vec<&str> = guide
+        .strip_prefix("---\n")
+        .and_then(|g| g.split_once("\n---\n"))
+        .unwrap()
+        .0
+        .lines()
+        .collect();
+    assert_eq!(front.len(), 2, "{front:?}");
+    assert_eq!(front[0], "name: \"mail-2\"");
+    let about = front[1].strip_prefix("description: ").unwrap();
+    assert!((1..=1024).contains(&about.len()) && !about.contains(": "));
+
+    let made = wrap("mail", "elsewhere");
+    assert!(made.status.success(), "{made:?}");
+    assert!(String::from_utf8_lossy(&made.stderr).contains("should be named `mail`"));
+}
