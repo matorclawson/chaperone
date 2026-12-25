@@ -31,12 +31,36 @@
     },
     "phase": { "enum": ["gate", "intent", "result"] },
     "outcome": { "type": "string" },
-    "intent_seq": { "type": "integer", "minimum": 0 }
+    "intent_seq": { "type": "integer", "minimum": 0 },
+    "approval_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]*$" },
+    "signer_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]*$" },
+    "key_fingerprint_sha256": { "type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$" },
+    "signed_payload_sha256": { "$ref": "#/$defs/sha256" },
+    "verified_at_utc": { "type": "string", "format": "date-time", "minLength": 20, "maxLength": 20 },
+    "namespace": { "const": "chaperone-approval-v1" }
   },
   "required": [
     "schema", "seq", "prev_sha256", "tool", "input_sha256", "output_sha256",
     "policy_decision", "idempotency_key", "duration_ms", "timestamp", "receipt_sha256",
     "attempt_id", "phase", "outcome"
+  ],
+  "anyOf": [
+    {
+      "not": {
+        "anyOf": [
+          { "required": ["approval_id"] },
+          { "required": ["signer_id"] },
+          { "required": ["key_fingerprint_sha256"] },
+          { "required": ["signed_payload_sha256"] },
+          { "required": ["verified_at_utc"] },
+          { "required": ["namespace"] }
+        ]
+      }
+    },
+    {
+      "properties": { "phase": { "const": "intent" } },
+      "required": ["approval_id", "signer_id", "key_fingerprint_sha256", "signed_payload_sha256", "verified_at_utc", "namespace"]
+    }
   ],
   "oneOf": [
     {

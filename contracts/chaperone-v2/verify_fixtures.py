@@ -128,6 +128,9 @@ def replay(data):
 
 
 def validate_transition(previous, record):
+    # A statement stands in for asking, so its intent is the first record.
+    if previous and "approval_id" in record:
+        raise ValueError(f"seq {record['seq']}: a signed approval must start its attempt")
     outcome = previous["outcome"] if previous else None
     if record["outcome"] not in NEXT_OUTCOMES.get(outcome, ()):
         raise ValueError(f"seq {record['seq']}: invalid attempt transition")
@@ -195,7 +198,20 @@ def check_rejections(data, cards, receipts):
         copy[index].update(values)
         return rehashed(copy)
 
+    approval = {
+        "approval_id": "a", "signer_id": "operator", "namespace": "chaperone-approval-v1",
+        "key_fingerprint_sha256": "SHA256:" + "A" * 43, "signed_payload_sha256": "0" * 64,
+        "verified_at_utc": "2026-01-01T00:00:00Z",
+    }
+    intent = next(i for i, record in enumerate(records) if record["phase"] == "intent")
+    replay(changed(intent, **approval))
+
+    asked = next(record for record in records if record["outcome"] == "awaiting-confirmation")
+    granted = {**records[intent], **{key: asked[key] for key in ("attempt_id", *IDENTITY_FIELDS)}}
+    replay(rehashed([asked, granted]))
+
     broken = {
+        "signed after asking": rehashed([asked, {**granted, **approval}]),
         "edited bytes": data.replace(b"bench_echo", b"bench_ecno", 1),
         "no final LF": data[:-1],
         "spaces": data.replace(b":", b": ", 1),
@@ -208,6 +224,8 @@ def check_rejections(data, cards, receipts):
         "tool changed mid-attempt": changed(at, tool="other"),
         "second result": rehashed([*records, result]),
         "result without intent": rehashed([result]),
+        "part of an approval": changed(intent, approval_id="a"),
+        "approval on a result": changed(at, **approval),
     }
     for label, bad in broken.items():
         must_reject(label, replay, bad)

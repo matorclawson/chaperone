@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::approval;
 use crate::breaker::{self, Breaker};
 use crate::card::Approval;
 use crate::policy::{Decision, Mode, Policy};
 use crate::receipt::{new_attempt_id, Event, Outcome, ReceiptWriter, Step};
 use crate::scrub;
 use crate::scrub::UrlHosts;
+use crate::sha256;
 use crate::value::Json;
 
 /// Client methods that are passed through without a tool decision.
@@ -319,7 +321,10 @@ impl<A: Approver> Gate<A> {
                 .get("params")
                 .and_then(|p| p.get("name"))
                 .and_then(Json::as_str)
-                .is_some_and(|tool| self.policy.for_tool(tool).mode == Mode::Confirm)
+                .is_some_and(|tool| {
+                    let rule = self.policy.for_tool(tool);
+                    rule.mode == Mode::Confirm && rule.signed_approval.is_none()
+                })
     }
 
     /// Requests forwarded and not yet answered.
@@ -351,7 +356,7 @@ impl<A: Approver> Gate<A> {
                 Outcome::AwaitingConfirmation => (Decision::RequireConfirmation, None),
                 Outcome::Denied => (Decision::Deny, None),
                 Outcome::DryRun => (Decision::DryRun, None),
-                Outcome::Authorized => (Decision::Allow, None),
+                Outcome::Authorized | Outcome::Approved(_) => (Decision::Allow, None),
                 Outcome::Completed(body) | Outcome::ToolError(body) => {
                     (Decision::Allow, Some(body))
                 }
@@ -539,7 +544,32 @@ impl<A: Approver> Gate<A> {
             String::new()
         };
 
-        if decision == Decision::RequireConfirmation {
+        let mut signed = None;
+        let asked_of_signer = match &rule.signed_approval {
+            Some(files) if decision == Decision::RequireConfirmation => {
+                let checked = if attempt.is_empty() {
+                    Err("it is recorded in v2 receipts only; use --receipts-v2".to_string())
+                } else {
+                    let hash = sha256::hex(input.as_bytes());
+                    approval::verify_and_consume(&files.signers, &files.dir, tool, &hash)
+                        .map_err(|why| format!("{why} (input_sha256 {hash})"))
+                };
+                match checked {
+                    Ok(approved) => {
+                        decision = Decision::Allow;
+                        signed = Some(approved);
+                    }
+                    Err(why) => {
+                        decision = Decision::Deny;
+                        refusal = format!("`{shown}` has no usable signed approval: {why}");
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+
+        if decision == Decision::RequireConfirmation && !asked_of_signer {
             let waiting = Outcome::AwaitingConfirmation;
             if let Err(e) = self.record(&attempt, tool, &input, waiting, Duration::ZERO) {
                 return vec![tool_result(id, &e, true)];
@@ -564,7 +594,9 @@ impl<A: Approver> Gate<A> {
         }
 
         let outcome = match decision {
-            Decision::Allow => Outcome::Authorized,
+            Decision::Allow => signed
+                .as_ref()
+                .map_or(Outcome::Authorized, Outcome::Approved),
             Decision::DryRun => Outcome::DryRun,
             // Anything not allowed to run is denied.
             Decision::Deny | Decision::RequireConfirmation => Outcome::Denied,

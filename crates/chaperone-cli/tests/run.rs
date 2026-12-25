@@ -352,3 +352,85 @@ fn v2_receipts_do_not_call_a_missing_result_a_result() {
     assert_eq!(out.status.code(), Some(127), "{out:?}");
     assert!(last("spawn.jsonl").contains(r#""outcome":"not-dispatched""#));
 }
+
+#[test]
+fn a_signed_approval_stays_used_across_restarts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new("signed");
+    let at = |name: &str| dir.0.join(name);
+    let mode = |name: &str, mode| {
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let keygen = |args: &[&str]| {
+        let out = Command::new("/usr/bin/ssh-keygen")
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    std::fs::create_dir(at("approvals")).unwrap();
+    mode("approvals", 0o700);
+    keygen(&["-q", "-t", "ed25519", "-N", "", "-f", "key"]);
+    let public = std::fs::read_to_string(at("key.pub")).unwrap();
+    std::fs::write(at("signers"), format!("operator {public}")).unwrap();
+    mode("signers", 0o600);
+    std::fs::write(
+        at("chaperone.yaml"),
+        format!(
+            "version: 1\ntools:\n  send:\n    mode: confirm\n    approval_signers: {}\n    approval_dir: {}\n",
+            at("signers").display(),
+            at("approvals").display()
+        ),
+    )
+    .unwrap();
+    let hash = chaperone_core::sha256::hex(b"{}");
+    let statement = format!("approvals/{hash}.json");
+    std::fs::write(
+        at(&statement),
+        format!(
+            r#"{{"approval_id":"a","input_sha256":"{hash}","not_after":"2999-01-01T00:00:00Z","not_before":"2000-01-01T00:00:00Z","schema":"chaperone.approval/v1","signer_id":"operator","tool":"send"}}"#
+        ),
+    )
+    .unwrap();
+    keygen(&[
+        "-q",
+        "-Y",
+        "sign",
+        "-f",
+        "key",
+        "-n",
+        "chaperone-approval-v1",
+        &statement,
+    ]);
+
+    let gate = |log: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["gate", "--receipts-v2", "--policy"])
+            .arg(at("chaperone.yaml"))
+            .arg("--receipts")
+            .arg(at(log))
+            .env("HOME", &dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ask = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}"#,
+            "\n"
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(ask.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let first = gate("first.jsonl");
+    assert!(first.contains(r#""method":"tools/call""#), "{first}");
+    let second = gate("second.jsonl");
+    assert!(second.contains("has been used"), "{second}");
+}

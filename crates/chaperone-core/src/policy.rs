@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::breaker::Caps;
@@ -97,6 +97,18 @@ pub struct ToolPolicy {
     /// Hosts whose `https` URL paths the tool may return unbroken, such as
     /// permalinks. Empty unless the operator names them.
     pub allowed_url_path_hosts: Vec<String>,
+    /// Where a `confirm` tool finds signed approvals. With it, nobody is asked
+    /// on a terminal.
+    pub signed_approval: Option<SignedApproval>,
+}
+
+/// The files of [`crate::approval`], both absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedApproval {
+    /// An `ssh-keygen` allowed-signers file.
+    pub signers: PathBuf,
+    /// The folder of statements and their signatures.
+    pub dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +181,15 @@ fn hosts(line: usize, key: &str, s: &str) -> Result<Vec<String>, PolicyError> {
         .collect()
 }
 
+fn absolute(line: usize, key: &str, s: &str) -> Result<PathBuf, PolicyError> {
+    let path = PathBuf::from(s);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        err(line, format!("{key} must be an absolute path"))
+    }
+}
+
 #[derive(Default)]
 struct PendingTool {
     line: usize,
@@ -177,6 +198,8 @@ struct PendingTool {
     max_output_bytes: Option<usize>,
     signed_url_hosts: Option<Vec<String>>,
     allowed_url_path_hosts: Option<Vec<String>>,
+    approval_signers: Option<PathBuf>,
+    approval_dir: Option<PathBuf>,
 }
 
 impl Policy {
@@ -319,6 +342,13 @@ impl Policy {
                             let listed = hosts(n, key, v)?;
                             entry.allowed_url_path_hosts.replace(listed).is_some()
                         }
+                        "approval_signers" => entry
+                            .approval_signers
+                            .replace(absolute(n, key, v)?)
+                            .is_some(),
+                        "approval_dir" => {
+                            entry.approval_dir.replace(absolute(n, key, v)?).is_some()
+                        }
                         _ => return err(n, format!("unknown tool setting `{key}`")),
                     };
                     if duplicate {
@@ -348,6 +378,18 @@ impl Policy {
                 return err(p.line, format!("tool `{name}` has no mode"));
             };
             let max_output_bytes = p.max_output_bytes.unwrap_or(max_output_bytes);
+            let signed_approval = match (p.approval_signers, p.approval_dir) {
+                (None, None) => None,
+                (Some(signers), Some(dir)) if mode == Mode::Confirm => {
+                    Some(SignedApproval { signers, dir })
+                }
+                _ => {
+                    return err(
+                        p.line,
+                        format!("tool `{name}` needs mode confirm, approval_signers and approval_dir together"),
+                    )
+                }
+            };
             tools.insert(
                 name,
                 ToolPolicy {
@@ -356,6 +398,7 @@ impl Policy {
                     max_output_bytes,
                     signed_url_hosts: p.signed_url_hosts.unwrap_or_default(),
                     allowed_url_path_hosts: p.allowed_url_path_hosts.unwrap_or_default(),
+                    signed_approval,
                 },
             );
         }
@@ -379,6 +422,7 @@ impl Policy {
             max_output_bytes: self.max_output_bytes,
             signed_url_hosts: Vec::new(),
             allowed_url_path_hosts: Vec::new(),
+            signed_approval: None,
         })
     }
 
