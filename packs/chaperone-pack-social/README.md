@@ -180,7 +180,8 @@ Add the two lines to each tool that should run this way; such a tool no longer
 asks on a terminal. It needs `--receipts-v2`.
 
 1. Make the call. It is refused, and the refusal prints `input_sha256`. The pack
-   is not reached, so `publish_status` says `not_started`.
+   is not reached and its ledger does not change: `publish_status` says
+   `not_started` for a new key, and any outcome already recorded for a used one.
 2. Review the call that hash is for, then write and sign the statement.
 3. Make the identical call. Any changed argument changes the hash. The media
    digests are arguments, so a changed file is refused by the pack.
@@ -191,8 +192,8 @@ asks on a terminal. It needs `--receipts-v2`.
 - The terminal's 2000-character limit does not apply.
 - **Run Chaperone as a different user from the agent.** Under one shared user the
   agent can change the policy or run the server itself, and the signature
-  protects nothing. That user also needs the pack's credentials and ledger, and
-  to read the media.
+  protects nothing. Chaperone's user, not the agent's, holds the pack's
+  credentials and ledger, and needs to read the media.
 - The signing key must be one the agent cannot use.
 
 This flow was run once with `youtube_upload`, a faked network and a throwaway
