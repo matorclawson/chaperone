@@ -194,7 +194,9 @@ bound to the same digest is the other form the ruling allows.
   `user_id` must match the server's settings, and X is asked whose the token is.
   For YouTube every call names `channel_id`, and the token must be for it. That
   check reads the channel, which the upload scope alone does not allow: the
-  refresh token needs `youtube.force-ssl` or `youtube.readonly` too.
+  refresh token needs `youtube.force-ssl` or `youtube.readonly` too. The check says whose the
+  token is, not that each `video_id` or `playlist_id` belongs to that channel;
+  that is left to YouTube.
 - **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
   Instagram. It has not been established from their documentation, and releasing
   a key after a failed upload rests on it.
