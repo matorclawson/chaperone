@@ -1,6 +1,6 @@
 ---
 name: chaperone-pack-social
-description: Publish to YouTube, LinkedIn, Instagram Reels or X through a policy gate, with one idempotency key per post so a retry does not post twice. Use when asked to upload, post, update or caption content, or to check whether an earlier post went out.
+description: Publish to YouTube, LinkedIn, Instagram Reels, X or Bluesky through a policy gate, with one idempotency key per post so a retry does not post twice. Use when asked to upload, post, update or caption content, or to check whether an earlier post went out.
 ---
 
 # Publishing with chaperone-pack-social

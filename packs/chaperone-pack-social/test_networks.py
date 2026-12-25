@@ -5,6 +5,7 @@ import os
 import unittest
 from unittest import mock
 
+import bluesky
 import instagram
 import linkedin
 import server
@@ -12,6 +13,8 @@ import x
 from test_server import HERE, Root, http
 
 PNG, MP4 = b"png bytes" * 100, b"mp4 bytes" * 1000
+DID = "did:plc:abc123"
+URI = f"at://{DID}/app.bsky.feed.post/3kxyz"
 
 
 def digest(data):
@@ -35,7 +38,8 @@ class Network(Root):
         (self.root / "media/v.mp4").write_bytes(MP4)
         env = {"LINKEDIN_AUTHOR": "urn:li:organization:5", "INSTAGRAM_USER_ID": "17",
                "X_ACCESS_TOKEN": "test-x", "LINKEDIN_ACCESS_TOKEN": "test-li",
-               "INSTAGRAM_ACCESS_TOKEN": "test-ig"}
+               "INSTAGRAM_ACCESS_TOKEN": "test-ig",
+               "BLUESKY_IDENTIFIER": "duck.example", "BLUESKY_APP_PASSWORD": "test-bsky"}
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)
@@ -64,7 +68,8 @@ class Network(Root):
 
     def post(self, tool, key="k1", **fields):
         target = {"x_post": {"user_id": "42"}, "instagram_publish": {"user_id": "17"},
-                  "linkedin_post": {"author": "urn:li:organization:5"}}[tool]
+                  "linkedin_post": {"author": "urn:li:organization:5"},
+                  "bluesky_post": {"did": DID}}[tool]
         return server.call(tool, {"account": "prof-rod", "idempotency_key": key,
                                   **target, **fields})[0]
 
@@ -78,6 +83,80 @@ X_ROUTES = [
     ("command=STATUS", reply({"data": {"processing_info": {"state": "succeeded"}}})),
     ("/2/tweets", reply({"data": {"id": "123"}})),
 ]
+
+
+BSKY_ROUTES = [
+    ("createSession", reply({"did": DID, "accessJwt": "jwt"})),
+    ("uploadBlob", reply({"blob": {"$type": "blob", "ref": {"$link": "cid"}}})),
+    ("createRecord", reply({"uri": URI, "cid": "c"})),
+]
+
+
+class Bluesky(Network):
+    def test_an_image_goes_up_and_one_post_is_made(self):
+        self.network(BSKY_ROUTES)
+        args = {"text": "caf\u00e9 (see https://example.com/a).", "media": ["a.png"],
+                "media_sha256": [digest(PNG)], "media_alt": ["a duck"]}
+        first = self.post("bluesky_post", **args)
+        self.assertEqual(first, {"state": "published", "remote_id": URI,
+                                 "url": f"https://bsky.app/profile/{DID}/post/3kxyz"})
+        self.assertEqual(self.post("bluesky_post", **args), first)
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(self.sent[1][3], PNG)
+        record = json.loads(self.sent[2][3])["record"]
+        self.assertEqual(record["embed"]["images"][0]["alt"], "a duck")
+        span = record["facets"][0]["index"]
+        self.assertEqual(args["text"].encode()[span["byteStart"]:span["byteEnd"]],
+                         b"https://example.com/a")
+
+    def test_only_the_address_is_linked(self):
+        url = "https://example.com/a_(b)?q=1"
+        for before, after in (("[", "]"), ("`", "`"), ("(", ")."), ("{", "}"), ("<", ">"),
+                              ('"', '",'), ("\u201c", "\u201d"), ("\u00ab", "\u00bb"),
+                              ("**", "**"), ("", "\u2026"), ("\uff08", "\uff09\u3002"),
+                              ("[the page](", ")")):
+            text = f"caf\u00e9 {before}{url}{after}"
+            (facet,) = bluesky.facets(text)
+            span = facet["index"]
+            self.assertEqual(facet["features"][0]["uri"], url, text)
+            self.assertEqual(text.encode()[span["byteStart"]:span["byteEnd"]], url.encode(), text)
+        for text in ("https://", "https://.", "see https://)", "`https://`", "https://[x]",
+                     "http://localhost", "https://..."):
+            self.assertEqual(bluesky.facets(text), [], text)
+
+    def test_only_the_record_can_leave_a_key_unknown(self):
+        args = {"text": "hi", "media": ["a.png"], "media_sha256": [digest(PNG)]}
+        for part in ("createSession", "uploadBlob"):
+            self.network([(part, TimeoutError())] + BSKY_ROUTES)
+            self.assertEqual(self.post("bluesky_post", **args)["state"], "not_started", part)
+        self.network([("createRecord", http(400))] + BSKY_ROUTES)
+        self.assertEqual(self.post("bluesky_post", **args)["state"], "failed")
+        other = reply({"uri": "at://did:plc:other/app.bsky.feed.post/1"})
+        for number, answer in enumerate((TimeoutError(), http(500), reply({}), other)):
+            self.network([("createRecord", answer)] + BSKY_ROUTES)
+            with self.assertRaises(server.Uncertain):
+                self.post("bluesky_post", f"lost{number}", text="hi")
+            self.assertEqual(self.post("bluesky_post", f"lost{number}", text="hi")["state"],
+                             "unknown")
+
+    def test_another_accounts_password_uploads_nothing(self):
+        self.network(BSKY_ROUTES)
+        result = self.post("bluesky_post", text="hi", did="did:plc:other",
+                           media=["a.png"], media_sha256=[digest(PNG)])
+        self.assertEqual(result["state"], "not_started")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_bad_posts_send_nothing(self):
+        self.network([])
+        image = {"media": ["a.png"], "media_sha256": [digest(PNG)]}
+        for number, fields in enumerate((
+                {"text": ""}, {"text": "x" * 3001}, {"text": "hi", "did": "duck.example"},
+                {"text": "hi", "media": ["v.mp4"], "media_sha256": [digest(MP4)]},
+                {"text": "hi", "media_alt": ["x"], **image, "media_sha256": []},
+                {"text": "hi", "media_alt": [], **image})):
+            result = self.post("bluesky_post", f"b{number}", **fields)
+            self.assertEqual(result["state"], "not_started", fields)
+        self.assertEqual(self.sent, [])
 
 
 class X(Network):
@@ -289,9 +368,9 @@ class Instagram(Network):
             self.assertEqual(self.reel()["state"], "not_started")
         self.assertEqual(self.sent, [])
 
-    def test_the_shipped_policy_denies_all_three(self):
+    def test_the_shipped_policy_denies_the_other_networks(self):
         policy = (HERE / "chaperone.yaml").read_text()
-        for tool in ("x_post", "linkedin_post", "instagram_publish"):
+        for tool in ("x_post", "linkedin_post", "instagram_publish", "bluesky_post"):
             self.assertIn(f"  {tool}:\n    mode: deny\n", policy)
 
     def test_images_are_not_built(self):

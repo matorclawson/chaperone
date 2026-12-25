@@ -1,5 +1,5 @@
-"""Stdio MCP server that publishes, to run behind wrap-mcp. YouTube is here; X, LinkedIn and
-Instagram are in the modules of those names.
+"""Stdio MCP server that publishes, to run behind wrap-mcp. YouTube is here; X, LinkedIn,
+Instagram and Bluesky are in the modules of those names.
 
 A reply is a known outcome. When a video may have gone live and that cannot be
 told, the server ends without replying, so the v2 receipt says `uncertain`.
@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import bluesky
 import instagram
 import ledger
 import linkedin
@@ -733,7 +734,7 @@ TOOLS = {
 }
 
 
-for network in (x, linkedin, instagram):
+for network in (x, linkedin, instagram, bluesky):
     TOOLS.update(network.tools(sys.modules[__name__]))
 
 
