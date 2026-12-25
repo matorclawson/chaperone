@@ -22,8 +22,11 @@ published to a package registry.
 
 - `pychaperone` and `chaperone.js`, with `harden`.
 - `@chaperone/cards` renders approval and result cards.
-- Packs for publishing to YouTube, X, LinkedIn and Instagram, for the DuckTyper
-  studios' media providers, and for importing Revolut fixtures.
+- Packs for publishing to YouTube, X, LinkedIn, Instagram and Bluesky, for the
+  DuckTyper studios' media providers, and for importing Revolut fixtures. The
+  shipped social policy denies the X, LinkedIn, Instagram and Bluesky posts
+  until you turn them on.
+- The social and studio media packs each ship a `SKILL.md`.
 - An optional sink that copies receipts into Dostoevsky.
 
 ### Not yet shown
