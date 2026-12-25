@@ -50,6 +50,14 @@ def status(path, key):
     return json.loads(row[0]) if row[0] else {"state": "unknown", "reason": "no_result_recorded"}
 
 
+def content_of(path, key):
+    """The digest a key was claimed for, or None if nothing is held. A key that
+    was closed has an empty one."""
+    with closing(connect(path)) as db:
+        row = db.execute("SELECT digest FROM posts WHERE key = ?", (key,)).fetchone()
+    return row and row[0]
+
+
 class Post:
     """One key, held by one process. Made by `own`."""
 

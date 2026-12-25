@@ -22,8 +22,9 @@ SESSION = "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x"
 CHANNEL = "UC" + "a" * 22
 
 
-def channels(*ids):
-    return {}, json.dumps({"items": [{"id": i} for i in ids]}).encode()
+def channels(*ids, **more):
+    return {}, json.dumps({"pageInfo": {"totalResults": len(ids)},
+                           "items": [{"id": i} for i in ids], **more}).encode()
 
 
 def http(code):
@@ -162,7 +163,11 @@ class Upload(Root):
     def test_a_token_for_another_channel_sends_nothing(self):
         other = "UC" + "b" * 22
         for answer in (channels(other), channels(), channels(CHANNEL, other), ({}, b"{}"),
-                       ({}, b'{"items":[{}]}'), http(403)):
+                       ({}, b'{"items":[{}]}'), http(403),
+                       channels(CHANNEL, nextPageToken="more"),
+                       channels(CHANNEL, prevPageToken="before"),
+                       channels(CHANNEL, pageInfo={"totalResults": 2}),
+                       channels(CHANNEL, pageInfo=None)):
             self.network()
             fake = server.send
 
@@ -180,6 +185,34 @@ class Upload(Root):
         for channel in ("", "UCshort"):
             self.assertEqual(self.upload(channel_id=channel)["state"], "not_started")
         self.assertEqual(self.sent, [])
+
+    def test_keys_from_before_the_channel_was_named_keep_their_outcome(self):
+        db = os.environ["CHAPERONE_SOCIAL_LEDGER"]
+        published = {"state": "published", "remote_id": "old-video-id"}
+        old = {k: v for k, v in self.args.items() if k != "channel_id"}
+        content = ledger.digest("youtube_upload", {
+            k: v for k, v in old.items() if k not in ("idempotency_key", "video")}, [])
+        for key, result in (("done", published), ("open", None)):
+            with ledger.own(db, key) as post:
+                post.claim(content)
+                if result:
+                    post.record(result)
+        self.network()
+        unknown = {"state": "unknown", "reason": "no_result_recorded"}
+        for key, held in (("done", published), ("open", unknown)):
+            for args in (dict(old, idempotency_key=key), dict(self.args, idempotency_key=key)):
+                self.assertEqual(server.call("youtube_upload", args)[0], held, key)
+            changed = dict(old, idempotency_key=key, title="Other")
+            self.assertEqual(server.call("youtube_upload", changed)[0]["state"], "unknown")
+        # A key holding nothing still needs the channel.
+        self.assertEqual(server.call("youtube_upload", old)[0]["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
+    def test_a_key_that_names_its_channel_is_not_answered_without_one(self):
+        self.network()
+        self.upload()
+        old = {k: v for k, v in self.args.items() if k != "channel_id"}
+        self.assertEqual(server.call("youtube_upload", old)[0]["state"], "unknown")
 
     def test_a_refusal_is_final(self):
         self.network(put=http(403))

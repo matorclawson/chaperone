@@ -126,6 +126,10 @@ key is in use. Use it to give up an attempt, such as one the gate always
 refuses. It publishes nothing and needs no approval, so anyone who can call the
 server can close a key that has not been used.
 
+A key that a `youtube_` tool used before calls named `channel_id` keeps its
+outcome: the same call, with or without the field, is answered from the ledger
+and nothing is sent.
+
 A `failed` recorded for a key is final: that key never later reads `published`.
 A call with a used key and other contents is answered `unknown`
 (`key_used_for_other_content`), because it says nothing about the first post.

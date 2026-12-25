@@ -113,7 +113,11 @@ def channel_token(args):
                   {"Authorization": f"Bearer {token}"}, None)
     items = answer.get("items")
     found = [field(item, "id") for item in items] if isinstance(items, list) else []
-    if found != [args["channel_id"]]:
+    # The whole answer, not the first page of a longer one.
+    page = answer.get("pageInfo")
+    whole = (isinstance(page, dict) and page.get("totalResults") == 1
+             and "nextPageToken" not in answer and "prevPageToken" not in answer)
+    if not whole or found != [args["channel_id"]]:
         raise NotSent("the token is not for the approved channel_id")
     return token
 
@@ -733,12 +737,44 @@ for network in (x, linkedin, instagram):
     TOOLS.update(network.tools(sys.modules[__name__]))
 
 
+# The fields of each tool that do not say what is published.
+LOCAL = {
+    "youtube_upload": ("idempotency_key", "video"),
+    "youtube_thumbnail": ("idempotency_key", "image"),
+    "youtube_caption": ("idempotency_key", "captions_file"),
+    "youtube_update": ("idempotency_key",),
+    "youtube_playlist_add": ("idempotency_key",),
+}
+
+
+def earlier(name, args):
+    """What is held for a YouTube key from before calls named their channel, or
+    for a call that does not name one. Nothing is sent for either."""
+    if name not in LOCAL or not isinstance(args, dict):
+        return None
+    key = args.get("idempotency_key")
+    if not isinstance(key, str) or not ledger.KEY.fullmatch(key):
+        return None
+    path = database()
+    held = ledger.content_of(path, key)
+    if held is None:
+        return None
+    old = ledger.digest(name, {k: v for k, v in args.items()
+                               if k not in (*LOCAL[name], "channel_id")}, [])
+    # A closed key, with no digest, answers whatever the call says.
+    if held in ("", old):
+        return ledger.status(path, key)
+    if "channel_id" not in args:
+        return {"state": "unknown", "reason": "key_used_for_other_content"}
+    return None
+
+
 def call(name, args):
     """(outcome, whether it is an error)."""
     if name not in TOOLS:
         return {"state": "not_started", "reason": "unknown tool"}, True
     try:
-        result = TOOLS[name][0](args)
+        result = earlier(name, args) or TOOLS[name][0](args)
     except NotSent as error:
         return {"state": "not_started", "reason": str(error)}, True
     # For the two ledger tools, any state read from the ledger is an answer.
