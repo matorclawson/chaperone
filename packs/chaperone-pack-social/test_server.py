@@ -19,6 +19,11 @@ import server
 HERE = Path(__file__).resolve().parent
 VIDEO = b"not really a video" * 10000
 SESSION = "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x"
+CHANNEL = "UC" + "a" * 22
+
+
+def channels(*ids):
+    return {}, json.dumps({"items": [{"id": i} for i in ids]}).encode()
 
 
 def http(code):
@@ -40,6 +45,7 @@ class Root(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.args = {"account": "prof-rod", "idempotency_key": "ep1:youtube:1",
+                     "channel_id": CHANNEL,
                      "video": "a.mp4", "video_sha256": hashlib.sha256(VIDEO).hexdigest(),
                      "title": "Episode 1", "description": "0:00 Start",
                      "privacy": "private", "made_for_kids": False}
@@ -54,6 +60,8 @@ class Upload(Root):
             self.sent.append(method if url != server.TOKEN else "TOKEN")
             if url == server.TOKEN:
                 answer = token or ({}, b'{"access_token":"t"}')
+            elif url.startswith(server.CHANNELS):
+                answer = channels(CHANNEL)
             elif method == "POST":
                 located = email.message.Message()
                 located["Location"] = SESSION
@@ -85,7 +93,7 @@ class Upload(Root):
         self.assertEqual(self.received, VIDEO)
         (self.root / "media/a.mp4").unlink()
         self.assertEqual(self.upload(), first)
-        self.assertEqual(self.sent, ["TOKEN", "POST", "PUT"])
+        self.assertEqual(self.sent, ["TOKEN", "GET", "POST", "PUT"])
 
     def test_another_video_or_an_empty_one_sends_nothing(self):
         self.network()
@@ -151,6 +159,28 @@ class Upload(Root):
             languages = {k: v for k, v in bodies[0].items() if k.endswith("Language")}
             self.assertEqual(languages, sent)
 
+    def test_a_token_for_another_channel_sends_nothing(self):
+        other = "UC" + "b" * 22
+        for answer in (channels(other), channels(), channels(CHANNEL, other), ({}, b"{}"),
+                       ({}, b'{"items":[{}]}'), http(403)):
+            self.network()
+            fake = server.send
+
+            def elsewhere(method, url, headers, body):
+                if url.startswith(server.CHANNELS):
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+                return fake(method, url, headers, body)
+
+            with mock.patch.object(server, "send", elsewhere):
+                self.assertEqual(self.upload()["state"], "not_started", answer)
+            self.assertEqual(self.sent, ["TOKEN"])
+        self.network()
+        for channel in ("", "UCshort"):
+            self.assertEqual(self.upload(channel_id=channel)["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
     def test_a_refusal_is_final(self):
         self.network(put=http(403))
         self.assertEqual(self.upload(), {"state": "failed", "reason": "http_403"})
@@ -169,7 +199,7 @@ class Upload(Root):
             with self.assertRaises(server.Uncertain):
                 self.upload()
             self.assertEqual(self.upload()["state"], "unknown")
-            self.assertEqual(self.sent, ["TOKEN", "POST", "PUT"])
+            self.assertEqual(self.sent, ["TOKEN", "GET", "POST", "PUT"])
 
     def test_bad_calls_send_nothing(self):
         outside = self.root / "outside.mp4"
@@ -194,6 +224,8 @@ class Assets(Root):
         def send(method, url, headers, body):
             if url == server.TOKEN:
                 return {}, b'{"access_token":"t"}'
+            if url.startswith(server.CHANNELS):
+                return channels(CHANNEL)
             self.sent.append((url, headers, body))
             if isinstance(answer, Exception):
                 raise answer
@@ -208,7 +240,7 @@ class Assets(Root):
         super().setUp()
         (self.root / "media/t.png").write_bytes(b"png bytes")
         (self.root / "media/c.srt").write_bytes(b"1\ncaption")
-        common = {"account": "prof-rod", "video_id": "dQw4w9WgXcQ"}
+        common = {"account": "prof-rod", "channel_id": CHANNEL, "video_id": "dQw4w9WgXcQ"}
         self.thumbnail = dict(common, idempotency_key="t1", image="t.png",
                               image_sha256=hashlib.sha256(b"png bytes").hexdigest())
         self.caption = dict(common, idempotency_key="c1", captions_file="c.srt",
@@ -281,6 +313,8 @@ class Changes(Root):
         def send(method, url, headers, body):
             if url == server.TOKEN:
                 return {}, b'{"access_token":"t"}'
+            if url.startswith(server.CHANNELS):
+                return channels(CHANNEL)
             self.sent.append((method, url, body))
             if method == "GET":
                 return {}, found
@@ -295,6 +329,7 @@ class Changes(Root):
 
     def change(self, key, **changes):
         return server.call("youtube_update", {"account": "prof-rod", "idempotency_key": key,
+                                              "channel_id": CHANNEL,
                                               "video_id": self.VIDEO_ID, **changes})[0]
 
     def test_making_public_keeps_the_settings_and_leaves_the_text(self):
@@ -346,6 +381,7 @@ class Changes(Root):
     def test_a_playlist_add_is_sent_once(self):
         self.network()
         args = {"account": "prof-rod", "idempotency_key": "p1", "video_id": self.VIDEO_ID,
+                "channel_id": CHANNEL,
                 "playlist_id": "PL0123456789"}
         first = server.call("youtube_playlist_add", args)
         self.assertEqual(first[0]["remote_id"], "item-id-0001")

@@ -33,7 +33,7 @@ The other networks take a ready access token, and this pack does not renew it:
 An MCP server over stdio, run as
 `chaperone wrap-mcp --receipts-v2 --policy chaperone.yaml -- ...`.
 
-| Tool | Fields, besides `account` and `idempotency_key` |
+| Tool | Fields, besides `account` and `idempotency_key` (and `channel_id` for every `youtube_` tool) |
 | --- | --- |
 | `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? (of the title and description), `audio_language`? (spoken) |
 | `youtube_update` | `video_id`, at least one of `title`, `description`, `privacy`, `tags`; `audio_language`? |
@@ -62,7 +62,7 @@ is overwritten**. For that reason the shipped policy denies it; to accept the
 risk, set it to `confirm`. A change of text needs the video's audio language,
 read from the video or given as `audio_language`, or YouTube would set `en-US`. Making a video public or
 unlisted drops its scheduled time. The refresh token needs the
-`youtube.force-ssl` scope for everything but uploading.
+`youtube.force-ssl` scope.
 
 **Length limit under `confirm`.** Chaperone shows the whole call for approval
 and denies one it cannot show in 2000 characters, the tool name and every field
@@ -192,8 +192,9 @@ bound to the same digest is the other form the ruling allows.
   `instagram_publish`.** Set one to `confirm` to use it.
 - For those three the destination is in what you approve: `author` and
   `user_id` must match the server's settings, and X is asked whose the token is.
-  **For YouTube it is not yet:** the call shows the account's name, and the
-  channel is whichever the refresh token belongs to.
+  For YouTube every call names `channel_id`, and the token must be for it. That
+  check reads the channel, which the upload scope alone does not allow: the
+  refresh token needs `youtube.force-ssl` or `youtube.readonly` too.
 - **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
   Instagram. It has not been established from their documentation, and releasing
   a key after a failed upload rests on it.

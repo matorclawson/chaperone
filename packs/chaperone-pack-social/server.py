@@ -35,6 +35,8 @@ MAX_THUMBNAIL = 2 * 1024 * 1024
 MAX_CAPTIONS = 4 * 1024 * 1024
 VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
 PLAYLIST_ITEMS = "https://www.googleapis.com/youtube/v3/playlistItems"
+CHANNELS = "https://www.googleapis.com/youtube/v3/channels"
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 SECURITY = "/usr/bin/security"
 TIMEOUT = 300
 # Set once the request that publishes is on its way.
@@ -101,6 +103,19 @@ def access_token(account):
         return json.loads(data)["access_token"]
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         raise NotSent("could not get an access token") from None
+
+
+def channel_token(args):
+    """A token that is for the approved channel: the token decides where a call
+    goes, so it is asked whose it is."""
+    token = access_token(args["account"])
+    answer = step("GET", f"{CHANNELS}?part=id&mine=true",
+                  {"Authorization": f"Bearer {token}"}, None)
+    items = answer.get("items")
+    found = [field(item, "id") for item in items] if isinstance(items, list) else []
+    if found != [args["channel_id"]]:
+        raise NotSent("the token is not for the approved channel_id")
+    return token
 
 
 @contextlib.contextmanager
@@ -342,7 +357,8 @@ def upload(token, args, file, size):
 TEXT = {"type": "string"}
 TEXTS = {"type": "array", "items": TEXT}
 UPLOAD_FIELDS = {
-    "account": TEXT, "idempotency_key": TEXT, "video": TEXT, "video_sha256": TEXT,
+    "account": TEXT, "idempotency_key": TEXT, "channel_id": TEXT,
+    "video": TEXT, "video_sha256": TEXT,
     "title": TEXT, "description": TEXT,
     "privacy": {"type": "string", "enum": ["private", "unlisted", "public"]},
     "made_for_kids": {"type": "boolean"},
@@ -353,16 +369,17 @@ OPTIONAL = ("tags", "category_id", "language", "audio_language")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
 LANGUAGE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 THUMBNAIL_FIELDS = {name: TEXT for name in
-                    ("account", "idempotency_key", "video_id", "image", "image_sha256")}
+                    ("account", "idempotency_key", "channel_id", "video_id", "image",
+                     "image_sha256")}
 CAPTION_FIELDS = {name: TEXT for name in
-                  ("account", "idempotency_key", "video_id", "captions_file",
+                  ("account", "idempotency_key", "channel_id", "video_id", "captions_file",
                    "captions_sha256", "language", "name")}
 UPDATE_OPTIONAL = ("title", "description", "privacy", "tags", "audio_language")
-UPDATE_REQUIRED = ("account", "idempotency_key", "video_id")
+UPDATE_REQUIRED = ("account", "idempotency_key", "channel_id", "video_id")
 UPDATE_FIELDS = {name: UPLOAD_FIELDS[name] if name in UPLOAD_FIELDS else TEXT
                  for name in (*UPDATE_REQUIRED, *UPDATE_OPTIONAL)}
 PLAYLIST_FIELDS = {name: TEXT for name in
-                   ("account", "idempotency_key", "video_id", "playlist_id")}
+                   ("account", "idempotency_key", "channel_id", "video_id", "playlist_id")}
 
 
 def check_fields(args, fields, optional=()):
@@ -376,6 +393,8 @@ def check_fields(args, fields, optional=()):
     for name in ("video_sha256", "image_sha256", "captions_sha256"):
         if name in args and not re.fullmatch(r"[0-9a-f]{64}", args[name]):
             raise NotSent(f"{name} must be 64 lowercase hex digits")
+    if "channel_id" in args and not CHANNEL_ID.fullmatch(args["channel_id"]):
+        raise NotSent("channel_id is not a channel id")
     if "video_id" in args and not VIDEO_ID.fullmatch(args["video_id"]):
         raise NotSent("video_id is not a video id")
     if not ledger.KEY.fullmatch(args["idempotency_key"]):
@@ -488,7 +507,7 @@ def youtube_upload(args):
     def prepare(opened):
         original, size = opened.enter_context(media(args["video"]))
         file = approved(opened, original, size, args["video_sha256"])
-        token = access_token(args["account"])
+        token = channel_token(args)
 
         def run():
             video = upload(token, args, file, size)
@@ -509,7 +528,7 @@ def youtube_thumbnail(args):
 
     def prepare(opened):
         image = whole(args["image"], args["image_sha256"], MAX_THUMBNAIL)
-        token = access_token(args["account"])
+        token = channel_token(args)
         url = f"{THUMBNAILS}?{urllib.parse.urlencode({'videoId': video, 'uploadType': 'media'})}"
 
         def run():
@@ -535,7 +554,7 @@ def youtube_caption(args):
 
     def prepare(opened):
         track = whole(args["captions_file"], args["captions_sha256"], MAX_CAPTIONS)
-        token = access_token(args["account"])
+        token = channel_token(args)
         snippet = json.dumps({"snippet": {
             "videoId": video, "language": args["language"], "name": args["name"],
         }}).encode()
@@ -626,7 +645,7 @@ def youtube_update(args):
             raise NotSent("audio_language goes with a change of text")
 
     def prepare(opened):
-        token = access_token(args["account"])
+        token = channel_token(args)
 
         def run():
             # Read just before writing: YouTube offers no conditional write, so
@@ -651,7 +670,7 @@ def youtube_playlist_add(args):
         raise NotSent("playlist_id is not a playlist id")
 
     def prepare(opened):
-        token = access_token(args["account"])
+        token = channel_token(args)
         body = json.dumps({"snippet": {
             "playlistId": args["playlist_id"],
             "resourceId": {"kind": "youtube#video", "videoId": video},
