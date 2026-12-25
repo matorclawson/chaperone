@@ -215,15 +215,26 @@ been tested.
 
 ## As an agent skill
 
-[SKILL.md](SKILL.md) tells Claude Code, Codex and Agy how to use this pack. Link
-the whole folder, under its own name, into the agent's skill folder:
+[SKILL.md](SKILL.md) tells Claude Code, Codex and Agy how to use this pack. For
+Claude Code or Codex, link the whole folder, under its own name, into the
+agent's skill folder (`~/.claude/skills/` or `~/.agents/skills/`):
 
 ```sh
 ln -s /absolute/path/to/packs/chaperone-pack-social ~/.claude/skills/chaperone-pack-social
 ```
 
-For Codex use `~/.agents/skills/`, for Agy `~/.gemini/config/skills/`. The skill
-has not been tried inside any of the three.
+Agy did not list a linked folder, so copy it instead, and copy it again after an
+update (`~/.gemini/config/skills/`):
+
+```sh
+mkdir -p ~/.gemini/config/skills
+cp -R /absolute/path/to/packs/chaperone-pack-social ~/.gemini/config/skills/
+```
+
+On 25 December 2026, with the folders in a project's own `.claude/skills/` or
+`.agents/skills/`, Claude Code 2.1.358 and Codex 0.167.1 listed the skill from a
+link, and Agy 1.6.4 from a copy. The folders under your home were not tried, nor
+was a pack's tool called from any of the three through its skill.
 
 ## Before live use
 
