@@ -83,6 +83,32 @@ reads the default policy under the caller's `HOME`
   `chaperone run` apply: no standard input, and a timeout ends the script but
   not necessarily what it started.
 
+## Claude Code, Codex and Agy
+
+The proxy and the commands Chaperone writes do not differ between agents.
+
+**MCP.** Each registers a stdio server the same way. Give absolute paths, and
+register the proxy, not the server:
+
+```sh
+claude mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+codex  mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+agy    mcp add mail -- chaperone wrap-mcp --policy /abs/chaperone.yaml -- npx some-mcp-server
+```
+
+**Skills.** `wrap-skill` and `mcp-to-cli` write `name` and `description` only.
+The name is lowercase letters, digits and single hyphens, up to 64; name `--out`
+the same. Claude Code looks in `~/.claude/skills/` and `.claude/skills/`, Codex
+in `~/.agents/skills/` and `.agents/skills/`.
+
+**`HOME` matters.** Without `--policy`, the policy is read from under `HOME`, and
+the repeat and rate caps of `run`, `call` and `gate` are always counted there. An
+agent started with its own `HOME` gets its own counts, and `--policy` does not
+change that.
+
+These commands were read from each tool's `--help`, not run against the agents,
+and Agy's skill folders have not been checked.
+
 ## Secrets from OpenPassword
 
 A wrapped server inherits Chaperone's environment, so no plugin is needed: let
