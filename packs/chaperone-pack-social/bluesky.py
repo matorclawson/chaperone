@@ -38,7 +38,12 @@ def facets(text):
     """A link annotation for each URL, so that it can be clicked. Offsets are bytes."""
     found = []
     for match in LINK.finditer(text):
-        uri = match.group().rstrip(AFTER)
+        uri = match.group()
+        # Opened by a straight quote, it ends at the next one; elsewhere an
+        # apostrophe is part of the address.
+        if text[:match.start()].endswith("'"):
+            uri = uri.split("'")[0]
+        uri = uri.rstrip(AFTER)
         # A closing bracket belongs to the sentence unless the URL opened it.
         while uri.endswith(")") and uri.count(")") > uri.count("("):
             uri = uri[:-1].rstrip(AFTER)
