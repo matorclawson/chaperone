@@ -206,21 +206,25 @@ def elevenlabs_tts(args):
     voice = args["voice_id"]
     if not re.fullmatch(r"[A-Za-z0-9]+", voice):
         raise Refused("voice_id must be letters and digits")
-    payload = {"text": args["text"], "model_id": args.get("model_id", "eleven_turbo_v2_5"),
+    payload = {"text": args["text"], "model_id": args.get("model_id", "eleven_v3"),
                # The settings dt-animationstudio's adapter sends.
                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75,
                                   "style": 0.0, "use_speaker_boost": True}}
+    payload.update({name: args[name] for name in ("previous_text", "next_text") if name in args})
     headers = {"xi-api-key": key("elevenlabs"), "Accept": "audio/mpeg"}
     return post_json(f"{ELEVENLABS}/text-to-speech/{voice}", headers, payload), {}
 
 
 def elevenlabs_sound(args):
     payload = {"text": args["text"]}
-    for name in ("duration_seconds", "prompt_influence", "model_id", "output_format"):
+    for name in ("duration_seconds", "prompt_influence", "model_id"):
         if name in args:
             payload[name] = args[name]
-    headers = {"xi-api-key": key("elevenlabs"), "Accept": "audio/mpeg"}
-    return post_json(f"{ELEVENLABS}/sound-generation", headers, payload), {}
+    url = f"{ELEVENLABS}/sound-generation"
+    if "output_format" in args:
+        # A query parameter; in the body it is ignored.
+        url += "?" + urllib.parse.urlencode({"output_format": args["output_format"]})
+    return post_json(url, {"xi-api-key": key("elevenlabs")}, payload), {}
 
 
 def rime_tts(args):
@@ -309,18 +313,16 @@ def recraft_balance(args):
     return json.dumps({"credits": credits}).encode(), {"credits": credits}
 
 
-def generated(node):
-    """The first image in a reply, not counting any echo of the input."""
-    if isinstance(node, list):
-        children = node
-    elif isinstance(node, dict):
-        kind = node.get("mime_type") or node.get("mimeType")
-        if isinstance(node.get("data"), str) and str(kind).startswith("image/"):
-            return node["data"], kind
-        children = [value for key, value in node.items() if key != "input"]
-    else:
-        return None
-    return next((found for child in children if (found := generated(child))), None)
+def generated(answer):
+    """The first image the model put out. Other steps can carry the input."""
+    for step in answer.get("steps") or []:
+        if isinstance(step, dict) and step.get("type") == "model_output":
+            for block in step.get("content") or []:
+                if (isinstance(block, dict) and block.get("type") == "image"
+                        and isinstance(block.get("data"), str)
+                        and str(block.get("mime_type")).startswith("image/")):
+                    return block["data"], block["mime_type"]
+    return None
 
 
 def nanobanana_image(args):
@@ -339,7 +341,8 @@ def nanobanana_image(args):
     wanted.update({name: args[name] for name in ("aspect_ratio", "image_size") if name in args})
     answer = parsed(post_json(
         GEMINI, {"x-goog-api-key": key("nanobanana")},
-        {"model": model, "input": parts, "response_format": wanted},
+        # Without `store`, the prompt and images are kept by the provider.
+        {"model": model, "input": parts, "response_format": wanted, "store": False},
     ))
     found = generated(answer)
     if not found:
@@ -352,7 +355,8 @@ NUMBER = {"type": "number"}
 TOOLS = {
     # name: (handler, description, required, optional)
     "elevenlabs_tts": (elevenlabs_tts, "Speak text with ElevenLabs into an mp3.",
-                       {"voice_id": TEXT, "text": TEXT}, {"model_id": TEXT}),
+                       {"voice_id": TEXT, "text": TEXT},
+                       {"model_id": TEXT, "previous_text": TEXT, "next_text": TEXT}),
     "elevenlabs_sound": (elevenlabs_sound, "Generate a sound effect with ElevenLabs.",
                          {"text": TEXT}, {"duration_seconds": NUMBER, "prompt_influence": NUMBER,
                                           "model_id": TEXT, "output_format": TEXT}),

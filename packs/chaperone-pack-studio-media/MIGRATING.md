@@ -22,7 +22,7 @@ chaperone call elevenlabs_tts --receipts-v2 \
 
 | Today (under `packages/`) | Tool | Change for the caller |
 | --- | --- | --- |
-| `audio/voice/src/adapters/tts-elevenlabs.ts` | `elevenlabs_tts` | same voice settings and default model |
+| `audio/voice/src/adapters/tts-elevenlabs.ts` | `elevenlabs_tts` | same voice settings and default model; see below |
 | `audio/voice/src/adapters/tts-rime.ts` | `rime_tts` | resolve the speaker and model first; keep the bracketed-prefix guard |
 | `audio/voice/src/adapters/asr-speechmatics.ts` | `speechmatics_align` | the result is the json-v2 file; map it as `mapResults` does |
 | `audio/voice/src/scripts/generate-ambient.mjs` | `elevenlabs_sound` | pass its four settings |
@@ -31,6 +31,19 @@ chaperone call elevenlabs_tts --receipts-v2 \
 | `cast-art-pipeline/.../recraftVectorizeAdapter.ts` | `recraft_vectorize` | keep the padding, cropping and genuine-vector check |
 | Gemini calls in `cast-art-pipeline/src/scripts` | `nanobanana_image` | pass `aspect_ratio` and `image_size` |
 | their `GET /users/me` credit gates | `recraft_balance` | reads the number from the file |
+
+## ElevenLabs speech
+
+The pack sends what it is given. The adapter does two things the caller has to
+keep:
+
+- For `eleven_v3` models it adds audio tags (`withAudioTags`, from the request's
+  `register` and `promptMood`) to `text`, and sends no context.
+- For other models it sends the text unchanged, with `previous_text` and
+  `next_text`. Pass those two only then.
+
+It also takes `req.modelId` only when it starts with `eleven_`, since the same
+field carries Rime ids.
 
 ## Not covered
 
@@ -43,6 +56,10 @@ chaperone call elevenlabs_tts --receipts-v2 \
 
 ## When a studio has switched
 
-Remove `ELEVENLABS_API_KEY`, `RIME_API_KEY`, `SPEECHMATICS_API_KEY`,
+First change the doctor (`preflight.mjs`): with neither `ELEVENLABS_API_KEY` nor
+`RIME_API_KEY` set it fails with "No primary TTS provider configured". It has to
+stop requiring the two variables, or be run with them from the Keychain.
+
+Then remove `ELEVENLABS_API_KEY`, `RIME_API_KEY`, `SPEECHMATICS_API_KEY`,
 `RECRAFT_API_KEY` and `GEMINI_API_KEY` from its `.env` files, after the operator
 has put each in the Keychain or an OpenPassword grant.

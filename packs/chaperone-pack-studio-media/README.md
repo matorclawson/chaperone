@@ -5,7 +5,7 @@ An MCP server for the media providers of the DuckTyper studios, to run behind
 
 | Tool | Arguments, besides `out` |
 | --- | --- |
-| `elevenlabs_tts` | `voice_id`, `text`, `model_id`? |
+| `elevenlabs_tts` | `voice_id`, `text`, `model_id`? (`eleven_v3`), `previous_text`?, `next_text`? |
 | `elevenlabs_sound` | `text`, `duration_seconds`?, `prompt_influence`?, `model_id`?, `output_format`? |
 | `rime_tts` | `speaker`, `model_id`, `text`, `speed_alpha`? |
 | `speechmatics_align` | `audio`, `language`? |
