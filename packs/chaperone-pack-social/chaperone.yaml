@@ -10,6 +10,16 @@ limits:
 tools:
   youtube_upload:
     mode: confirm
+  youtube_thumbnail:
+    mode: confirm
+  youtube_caption:
+    mode: confirm
+  # Denied until you accept that an edit made elsewhere while it runs can be
+  # lost (README). Then set it to confirm.
+  youtube_update:
+    mode: deny
+  youtube_playlist_add:
+    mode: confirm
   # Publishes nothing: it can only stop an unused key from ever publishing.
   publish_close:
     mode: allow-write

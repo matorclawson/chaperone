@@ -1,8 +1,9 @@
 # chaperone-pack-social (proposed)
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. **Only `youtube_upload`,
-`publish_status` and `publish_close` exist.** The upload has run against a faked network only:
+ledger that makes a repeated call safe. **Of the operations,
+the
+YouTube ones, `publish_status` and `publish_close` exist.** They have run against a faked network only:
 nothing has been published with it.
 
 ## Run
@@ -27,10 +28,10 @@ An MCP server over stdio, run as
 
 | Tool | Fields, besides `account` and `idempotency_key` |
 | --- | --- |
-| `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
-| `youtube_update` | `video_id`, any of `title`, `description`, `privacy`, `tags` |
-| `youtube_thumbnail` | `video_id`, `image` |
-| `youtube_caption` | `video_id`, `captions_file`, `language`, `name` (one call, and key, for each track) |
+| `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? (of the title and description), `audio_language`? (spoken) |
+| `youtube_update` | `video_id`, at least one of `title`, `description`, `privacy`, `tags`; `audio_language`? |
+| `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
+| `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
 | `youtube_playlist_add` | `video_id`, `playlist_id` |
 | `linkedin_post` | `text`, `media`?, `title`? |
 | `instagram_publish` | `kind` (`reel`, `image`, `carousel`), `caption`, `media` |
@@ -46,6 +47,15 @@ An MCP server over stdio, run as
   has its last block held back and is left `unknown`: Google's resumable upload
   guide does not say that an incomplete upload creates no video.
 - Scheduling stays with the caller.
+
+`youtube_update` reads the video and at once sends back what it does not change,
+since YouTube clears or resets what an update leaves out. YouTube documents no
+conditional write, so **an edit made elsewhere between that read and the write
+is overwritten**. For that reason the shipped policy denies it; to accept the
+risk, set it to `confirm`. A change of text needs the video's audio language,
+read from the video or given as `audio_language`, or YouTube would set `en-US`. Making a video public or
+unlisted drops its scheduled time. The refresh token needs the
+`youtube.force-ssl` scope for everything but uploading.
 
 **Length limit under `confirm`.** Chaperone shows the whole call for approval
 and denies one it cannot show in 2000 characters, the tool name and every field
@@ -115,9 +125,9 @@ python3 ledger.py --db publish.db settle KEY failed
 ## Receipts
 
 A v2 receipt holds the tool name, hashes, the attempt id and the outcome. It
-holds no remote id or URL. Keep `remote_id` and `url` from the result.
-[#41](https://github.com/rodriveracom/chaperone/pull/41), not yet merged, adds
-the attempt id to the result of a `wrap-mcp` call.
+holds no remote id or URL, so keep those from the result. Over `wrap-mcp` with
+`--receipts-v2`, the result's `_meta["ac.zeo.chaperone/attempt_id"]` ties it to
+its receipt; `chaperone call` prints only the content.
 
 ## Approval
 

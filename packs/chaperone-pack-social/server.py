@@ -1,4 +1,4 @@
-"""Stdio MCP server that publishes, to run behind wrap-mcp. So far: YouTube uploads.
+"""Stdio MCP server that publishes, to run behind wrap-mcp. So far: YouTube.
 
 A reply is a known outcome. When a video may have gone live and that cannot be
 told, the server ends without replying, so the v2 receipt says `uncertain`.
@@ -23,6 +23,13 @@ import ledger
 
 TOKEN = "https://oauth2.googleapis.com/token"
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
+THUMBNAILS = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+CAPTIONS = "https://www.googleapis.com/upload/youtube/v3/captions"
+# YouTube's limit for a thumbnail, and ours for a caption track.
+MAX_THUMBNAIL = 2 * 1024 * 1024
+MAX_CAPTIONS = 4 * 1024 * 1024
+VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
+PLAYLIST_ITEMS = "https://www.googleapis.com/youtube/v3/playlistItems"
 SECURITY = "/usr/bin/security"
 TIMEOUT = 300
 SECRETS = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
@@ -164,6 +171,9 @@ def upload(token, args, file, size):
         snippet["tags"] = args["tags"]
     if "language" in args:
         snippet["defaultLanguage"] = args["language"]
+    # The spoken language, which need not be that of the title and description.
+    if "audio_language" in args:
+        snippet["defaultAudioLanguage"] = args["audio_language"]
     body = json.dumps({"snippet": snippet, "status": {
         "privacyStatus": args["privacy"], "selfDeclaredMadeForKids": args["made_for_kids"],
     }}).encode()
@@ -197,7 +207,7 @@ def upload(token, args, file, size):
         raise Uncertain(f"YouTube answered HTTP {error.code} to the upload") from None
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         raise Uncertain("no usable answer to the upload") from None
-    if not isinstance(video, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", video):
+    if not isinstance(video, str) or not VIDEO_ID.fullmatch(video):
         raise Uncertain("the upload answer has no video id")
     return video
 
@@ -209,31 +219,80 @@ UPLOAD_FIELDS = {
     "privacy": {"type": "string", "enum": ["private", "unlisted", "public"]},
     "made_for_kids": {"type": "boolean"},
     "tags": {"type": "array", "items": TEXT}, "category_id": TEXT, "language": TEXT,
+    "audio_language": TEXT,
 }
-OPTIONAL = ("tags", "category_id", "language")
+OPTIONAL = ("tags", "category_id", "language", "audio_language")
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
+LANGUAGE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
+THUMBNAIL_FIELDS = {name: TEXT for name in
+                    ("account", "idempotency_key", "video_id", "image", "image_sha256")}
+CAPTION_FIELDS = {name: TEXT for name in
+                  ("account", "idempotency_key", "video_id", "captions_file",
+                   "captions_sha256", "language", "name")}
+UPDATE_OPTIONAL = ("title", "description", "privacy", "tags", "audio_language")
+UPDATE_REQUIRED = ("account", "idempotency_key", "video_id")
+UPDATE_FIELDS = {name: UPLOAD_FIELDS[name] if name in UPLOAD_FIELDS else TEXT
+                 for name in (*UPDATE_REQUIRED, *UPDATE_OPTIONAL)}
+PLAYLIST_FIELDS = {name: TEXT for name in
+                   ("account", "idempotency_key", "video_id", "playlist_id")}
 
 
-def check(args):
+def check_fields(args, fields, optional=()):
     kinds = {"string": str, "boolean": bool, "array": list}
-    if (not isinstance(args, dict) or set(args) - set(UPLOAD_FIELDS)
-            or set(UPLOAD_FIELDS) - set(OPTIONAL) - set(args)):
+    if (not isinstance(args, dict) or set(args) - set(fields)
+            or set(fields) - set(optional) - set(args)):
         raise NotSent("missing or unknown field")
     for name, value in args.items():
-        if not isinstance(value, kinds[UPLOAD_FIELDS[name]["type"]]):
+        if not isinstance(value, kinds[fields[name]["type"]]):
             raise NotSent(f"{name} has the wrong type")
-    if not all(isinstance(tag, str) for tag in args.get("tags", [])):
-        raise NotSent("tags must be text")
-    if args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
-        raise NotSent("unknown privacy")
-    if not 0 < len(args["title"]) <= 100 or len(args["description"].encode()) > 5000:
-        raise NotSent("the title or description is empty or too long")
-    if not re.fullmatch(r"[0-9a-f]{64}", args["video_sha256"]):
-        raise NotSent("video_sha256 must be 64 lowercase hex digits")
+    for name in ("video_sha256", "image_sha256", "captions_sha256"):
+        if name in args and not re.fullmatch(r"[0-9a-f]{64}", args[name]):
+            raise NotSent(f"{name} must be 64 lowercase hex digits")
+    if "video_id" in args and not VIDEO_ID.fullmatch(args["video_id"]):
+        raise NotSent("video_id is not a video id")
     if not ledger.KEY.fullmatch(args["idempotency_key"]):
         raise NotSent("bad idempotency_key")
     account = os.environ.get("CHAPERONE_SOCIAL_ACCOUNT", "")
     if not re.fullmatch(r"[a-z0-9-]+", account) or args["account"] != account:
         raise NotSent("this server is not set up for that account")
+
+
+def check(args):
+    check_fields(args, UPLOAD_FIELDS, OPTIONAL)
+    if not all(isinstance(tag, str) for tag in args.get("tags", [])):
+        raise NotSent("tags must be text")
+    if args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
+        raise NotSent("unknown privacy")
+    if "audio_language" in args and not LANGUAGE.fullmatch(args["audio_language"]):
+        raise NotSent("audio_language is not a language tag")
+    if not 0 < len(args["title"]) <= 100 or len(args["description"].encode()) > 5000:
+        raise NotSent("the title or description is empty or too long")
+
+
+def whole(name, sha256, limit):
+    """A small approved file, read once: what is hashed is what is sent."""
+    with media(name) as (file, size):
+        if not 0 < size <= limit:
+            raise NotSent(f"the file is empty or over {limit} bytes")
+        data = file.read(limit + 1)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise NotSent("the file is not the one that was approved")
+    return data
+
+
+def post_small(url, token, content_type, body, method="POST"):
+    """One request that changes a video. The answer, or why there is none."""
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type,
+               "Content-Length": str(len(body))}
+    try:
+        _, data = send(method, url, headers, body)
+        return json.loads(data)
+    except urllib.error.HTTPError as error:
+        if refusal(error):
+            raise Refused(f"http_{error.code}") from None
+        raise Uncertain(f"YouTube answered HTTP {error.code}") from None
+    except (OSError, http.client.HTTPException, ValueError):
+        raise Uncertain("no usable answer from YouTube") from None
 
 
 def database():
@@ -243,26 +302,25 @@ def database():
     return path
 
 
-def youtube_upload(args):
-    check(args)
+def publish(tool, args, local, prepare):
+    """Run one publishing call once for its key.
+
+    `local` names the fields that do not say what is published. `prepare` does
+    everything that can fail without publishing and returns the call that
+    publishes, which gives back the outcome.
+    """
     path, key = database(), args["idempotency_key"]
-    content = ledger.digest("youtube_upload",
-                            {k: v for k, v in args.items() if k not in ("idempotency_key", "video")},
-                            [])
+    content = ledger.digest(tool, {k: v for k, v in args.items() if k not in local}, [])
     try:
         with ledger.own(path, key) as post:
-            held = ledger.status(path, key)
             with contextlib.ExitStack() as opened:
-                if held["state"] == "not_started":
-                    # Everything that can fail without publishing comes first.
-                    file, size = opened.enter_context(media(args["video"]))
-                    approved(file, size, args["video_sha256"])
-                    token = access_token(args["account"])
+                if ledger.status(path, key)["state"] == "not_started":
+                    run = prepare(opened)
                 held = post.claim(content)
                 if held is not None:
                     return held
                 try:
-                    video = upload(token, args, file, size)
+                    result = run()
                 except NotSent:
                     post.release()
                     raise
@@ -270,15 +328,206 @@ def youtube_upload(args):
                     result = {"state": "failed", "reason": str(error)}
                     post.record(result)
                     return result
-                result = {"state": "published", "remote_id": video,
-                          "url": f"https://youtu.be/{video}"}
                 try:
                     post.record(result)
                 except (OSError, sqlite3.Error):
-                    raise Uncertain(f"published as {video} but the ledger was not written") from None
+                    raise Uncertain(f"published as {result['remote_id']} but the ledger "
+                                    "was not written") from None
                 return result
     except ledger.Busy:
         return {"state": "unknown", "reason": "key_in_use"}
+
+
+def published(remote_id, video):
+    return {"state": "published", "remote_id": remote_id, "url": f"https://youtu.be/{video}"}
+
+
+def youtube_upload(args):
+    check(args)
+
+    def prepare(opened):
+        file, size = opened.enter_context(media(args["video"]))
+        approved(file, size, args["video_sha256"])
+        token = access_token(args["account"])
+
+        def run():
+            video = upload(token, args, file, size)
+            return published(video, video)
+
+        return run
+
+    return publish("youtube_upload", args, ("idempotency_key", "video"), prepare)
+
+
+def youtube_thumbnail(args):
+    check_fields(args, THUMBNAIL_FIELDS)
+    video = args["video_id"]
+    kind = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(
+        PurePosixPath(args["image"]).suffix.lower())
+    if not kind:
+        raise NotSent("the thumbnail must be a png or jpeg file")
+
+    def prepare(opened):
+        image = whole(args["image"], args["image_sha256"], MAX_THUMBNAIL)
+        token = access_token(args["account"])
+        url = f"{THUMBNAILS}?{urllib.parse.urlencode({'videoId': video, 'uploadType': 'media'})}"
+
+        def run():
+            answer = post_small(url, token, kind, image)
+            if not (isinstance(answer, dict)
+                    and answer.get("kind") == "youtube#thumbnailSetResponse"
+                    and isinstance(answer.get("items"), list) and answer["items"]):
+                raise Uncertain("the answer does not confirm the thumbnail")
+            return published(video, video)
+
+        return run
+
+    return publish("youtube_thumbnail", args, ("idempotency_key", "image"), prepare)
+
+
+def youtube_caption(args):
+    check_fields(args, CAPTION_FIELDS)
+    video = args["video_id"]
+    if not LANGUAGE.fullmatch(args["language"]):
+        raise NotSent("language is not a language tag")
+    if not 0 < len(args["name"]) <= 150:
+        raise NotSent("the track name is empty or too long")
+
+    def prepare(opened):
+        track = whole(args["captions_file"], args["captions_sha256"], MAX_CAPTIONS)
+        token = access_token(args["account"])
+        snippet = json.dumps({"snippet": {
+            "videoId": video, "language": args["language"], "name": args["name"],
+        }}).encode()
+        boundary = "chaperone" + os.urandom(16).hex()
+        body = b"".join([
+            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+            snippet,
+            f"\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n".encode(),
+            track,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ])
+
+        def run():
+            query = "?uploadType=multipart&part=snippet"
+            answer = post_small(CAPTIONS + query, token,
+                                f"multipart/related; boundary={boundary}", body)
+            caption = answer.get("id") if isinstance(answer, dict) else None
+            if not isinstance(caption, str) or not re.fullmatch(r"[A-Za-z0-9_=-]{6,128}", caption):
+                raise Uncertain("the caption answer has no id")
+            return published(caption, video)
+
+        return run
+
+    return publish("youtube_caption", args, ("idempotency_key", "captions_file"), prepare)
+
+
+# What an update keeps. YouTube clears or resets what is left out of a part.
+SNIPPET = ("title", "categoryId", "description", "tags", "defaultLanguage",
+           "defaultAudioLanguage")
+STATUS = ("privacyStatus", "embeddable", "license", "publicStatsViewable",
+          "selfDeclaredMadeForKids", "containsSyntheticMedia")
+
+
+def current(token, video):
+    """The video's snippet and status as they are now."""
+    query = urllib.parse.urlencode({"part": "snippet,status", "id": video})
+    try:
+        _, data = send("GET", f"{VIDEOS}?{query}", {"Authorization": f"Bearer {token}"}, None)
+        item = json.loads(data)["items"][0]
+        return item["snippet"], item["status"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+        raise NotSent("cannot read the video") from None
+
+
+def merged(snippet, status, args):
+    """The parts to send: only those with a change, each with all it must keep."""
+    parts = {}
+    changes = {k: args[k] for k in ("title", "description", "tags") if k in args}
+    if changes:
+        if not snippet.get("title") or not snippet.get("categoryId"):
+            raise NotSent("the video's title or category could not be read")
+        kept = {**{k: snippet[k] for k in SNIPPET if k in snippet}, **changes}
+        if "audio_language" in args:
+            kept["defaultAudioLanguage"] = args["audio_language"]
+        # Left out, YouTube sets it to en-US.
+        if not kept.get("defaultAudioLanguage"):
+            raise NotSent("the video has no audio language; pass audio_language")
+        parts["snippet"] = kept
+    if "privacy" in args:
+        if any(k not in status for k in ("embeddable", "license", "publicStatsViewable")):
+            raise NotSent("the video's settings could not be read")
+        kept = {k: status[k] for k in STATUS if k in status}
+        kept["privacyStatus"] = args["privacy"]
+        # A scheduled time belongs to a private video only.
+        if args["privacy"] == "private" and "publishAt" in status:
+            kept["publishAt"] = status["publishAt"]
+        parts["status"] = kept
+    return parts
+
+
+def youtube_update(args):
+    check_fields(args, UPDATE_FIELDS, UPDATE_OPTIONAL)
+    video = args["video_id"]
+    if not any(name in args for name in ("title", "description", "privacy", "tags")):
+        raise NotSent("nothing to change")
+    if "title" in args and not 0 < len(args["title"]) <= 100:
+        raise NotSent("the title is empty or too long")
+    if len(args.get("description", "").encode()) > 5000:
+        raise NotSent("the description is too long")
+    if not all(isinstance(tag, str) for tag in args.get("tags", [])):
+        raise NotSent("tags must be text")
+    if "privacy" in args and args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
+        raise NotSent("unknown privacy")
+    if "audio_language" in args:
+        if not LANGUAGE.fullmatch(args["audio_language"]):
+            raise NotSent("audio_language is not a language tag")
+        if not any(name in args for name in ("title", "description", "tags")):
+            raise NotSent("audio_language goes with a change of text")
+
+    def prepare(opened):
+        token = access_token(args["account"])
+
+        def run():
+            # Read just before writing: YouTube offers no conditional write, so
+            # an edit made between the two is lost.
+            parts = merged(*current(token, video), args)
+            answer = post_small(f"{VIDEOS}?part={','.join(parts)}", token,
+                                "application/json; charset=UTF-8",
+                                json.dumps({"id": video, **parts}).encode(), "PUT")
+            if not isinstance(answer, dict) or answer.get("id") != video:
+                raise Uncertain("the answer does not name the video")
+            return published(video, video)
+
+        return run
+
+    return publish("youtube_update", args, ("idempotency_key",), prepare)
+
+
+def youtube_playlist_add(args):
+    check_fields(args, PLAYLIST_FIELDS)
+    video = args["video_id"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,64}", args["playlist_id"]):
+        raise NotSent("playlist_id is not a playlist id")
+
+    def prepare(opened):
+        token = access_token(args["account"])
+        body = json.dumps({"snippet": {
+            "playlistId": args["playlist_id"],
+            "resourceId": {"kind": "youtube#video", "videoId": video},
+        }}).encode()
+
+        def run():
+            answer = post_small(f"{PLAYLIST_ITEMS}?part=snippet", token,
+                                "application/json; charset=UTF-8", body)
+            item = answer.get("id") if isinstance(answer, dict) else None
+            if not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_=.-]{6,128}", item):
+                raise Uncertain("the playlist answer has no id")
+            return published(item, video)
+
+        return run
+
+    return publish("youtube_playlist_add", args, ("idempotency_key",), prepare)
 
 
 def only_key(args):
@@ -306,6 +555,14 @@ def publish_close(args):
 TOOLS = {
     "youtube_upload": (youtube_upload, "Upload a video to YouTube.", UPLOAD_FIELDS,
                        [n for n in UPLOAD_FIELDS if n not in OPTIONAL]),
+    "youtube_thumbnail": (youtube_thumbnail, "Set a video's thumbnail.", THUMBNAIL_FIELDS,
+                          list(THUMBNAIL_FIELDS)),
+    "youtube_caption": (youtube_caption, "Add a caption track to a video.", CAPTION_FIELDS,
+                        list(CAPTION_FIELDS)),
+    "youtube_update": (youtube_update, "Change a video's text or privacy.", UPDATE_FIELDS,
+                       list(UPDATE_REQUIRED)),
+    "youtube_playlist_add": (youtube_playlist_add, "Add a video to a playlist.",
+                             PLAYLIST_FIELDS, list(PLAYLIST_FIELDS)),
     "publish_status": (publish_status, "What the ledger holds for a key.",
                        {"idempotency_key": TEXT}, ["idempotency_key"]),
     "publish_close": (publish_close, "Give up a key so that it can never publish.",
@@ -321,8 +578,8 @@ def call(name, args):
         result = TOOLS[name][0](args)
     except NotSent as error:
         return {"state": "not_started", "reason": str(error)}, True
-    # For the other two, any state read from the ledger is an answer.
-    return result, name == "youtube_upload" and result["state"] != "published"
+    # For the two ledger tools, any state read from the ledger is an answer.
+    return result, name.startswith("youtube_") and result["state"] != "published"
 
 
 def respond(message):

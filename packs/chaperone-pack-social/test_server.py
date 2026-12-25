@@ -135,6 +135,24 @@ class Upload(Root):
             self.upload()
         self.assertEqual(self.close()[0]["state"], "unknown")
 
+    def test_the_two_languages_are_set_only_as_given(self):
+        for number, (given, sent) in enumerate((
+            ({"language": "en"}, {"defaultLanguage": "en"}),
+            ({"audio_language": "fr"}, {"defaultAudioLanguage": "fr"}),
+        )):
+            self.network()
+            fake, bodies = server.send, []
+
+            def keep(method, url, headers, body):
+                if method == "POST" and url != server.TOKEN:
+                    bodies.append(json.loads(body)["snippet"])
+                return fake(method, url, headers, body)
+
+            with mock.patch.object(server, "send", keep):
+                self.upload(idempotency_key=f"lang{number}", **given)
+            languages = {k: v for k, v in bodies[0].items() if k.endswith("Language")}
+            self.assertEqual(languages, sent)
+
     def test_a_refusal_is_final(self):
         self.network(put=http(403))
         self.assertEqual(self.upload(), {"state": "failed", "reason": "http_403"})
@@ -166,6 +184,178 @@ class Upload(Root):
                         {"title": ""}, {"video_sha256": "abc"}, {"extra": "1"}):
             self.assertEqual(self.upload(**changes)["state"], "not_started", changes)
         self.assertEqual(self.sent, [])
+
+
+THUMBNAIL_SET = b'{"kind":"youtube#thumbnailSetResponse","items":[{}]}'
+
+
+class Assets(Root):
+    def network(self, answer=None):
+        self.sent = []
+
+        def send(method, url, headers, body):
+            if url == server.TOKEN:
+                return {}, b'{"access_token":"t"}'
+            self.sent.append((url, headers, body))
+            if isinstance(answer, Exception):
+                raise answer
+            thumbnail = url.startswith(server.THUMBNAILS)
+            return answer or ({}, THUMBNAIL_SET if thumbnail else b'{"id":"caption-id-1"}')
+
+        patch = mock.patch.object(server, "send", send)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "media/t.png").write_bytes(b"png bytes")
+        (self.root / "media/c.srt").write_bytes(b"1\ncaption")
+        common = {"account": "prof-rod", "video_id": "dQw4w9WgXcQ"}
+        self.thumbnail = dict(common, idempotency_key="t1", image="t.png",
+                              image_sha256=hashlib.sha256(b"png bytes").hexdigest())
+        self.caption = dict(common, idempotency_key="c1", captions_file="c.srt",
+                            captions_sha256=hashlib.sha256(b"1\ncaption").hexdigest(),
+                            language="en-US", name="English")
+
+    def test_the_approved_bytes_are_sent_once(self):
+        self.network()
+        for tool, args, remote, data in (
+            ("youtube_thumbnail", self.thumbnail, "dQw4w9WgXcQ", b"png bytes"),
+            ("youtube_caption", self.caption, "caption-id-1", b"1\ncaption"),
+        ):
+            first = server.call(tool, args)
+            self.assertEqual(first, ({"state": "published", "remote_id": remote,
+                                      "url": "https://youtu.be/dQw4w9WgXcQ"}, False))
+            self.assertEqual(server.call(tool, args), first)
+            self.assertIn(data, self.sent[-1][2])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_refusal_is_final_and_a_lost_answer_is_unknown(self):
+        self.network(http(403))
+        self.assertEqual(server.call("youtube_thumbnail", self.thumbnail)[0]["state"], "failed")
+        for answer in (TimeoutError(), http(500), ({}, b"{}")):
+            key = f"c-{len(self.id())}-{type(answer).__name__}"
+            args = dict(self.caption, idempotency_key=key)
+            self.network(answer)
+            with self.assertRaises(server.Uncertain):
+                server.call("youtube_caption", args)
+            self.assertEqual(server.call("youtube_caption", args)[0]["state"], "unknown")
+            self.assertEqual(len(self.sent), 1)
+
+    def test_a_reply_that_does_not_confirm_is_unknown(self):
+        for number, body in enumerate((b"null", b"{}", b'{"items":[{}]}',
+                                       b'{"kind":"youtube#thumbnailSetResponse","items":[]}')):
+            args = dict(self.thumbnail, idempotency_key=f"bad{number}")
+            self.network(({}, body))
+            with self.assertRaises(server.Uncertain):
+                server.call("youtube_thumbnail", args)
+            self.assertEqual(server.call("youtube_thumbnail", args)[0]["state"], "unknown")
+
+    def test_other_files_and_ids_send_nothing(self):
+        self.network()
+        (self.root / "media/big.png").write_bytes(b"x" * (server.MAX_THUMBNAIL + 1))
+        for tool, args in (
+            ("youtube_thumbnail", dict(self.thumbnail, image_sha256="0" * 64)),
+            ("youtube_thumbnail", dict(self.thumbnail, image="big.png")),
+            ("youtube_thumbnail", dict(self.thumbnail, image="c.srt")),
+            ("youtube_thumbnail", dict(self.thumbnail, video_id="a&b=cdefgh")),
+            ("youtube_caption", dict(self.caption, captions_sha256="0" * 64)),
+            ("youtube_caption", dict(self.caption, language="en\r\nX")),
+        ):
+            self.assertEqual(server.call(tool, args)[0]["state"], "not_started", args)
+        self.assertEqual(self.sent, [])
+
+
+class Changes(Root):
+    VIDEO_ID = "dQw4w9WgXcQ"
+    NOW = {
+        "snippet": {"title": "Old", "categoryId": "27", "description": "Keep",
+                    "tags": ["a"], "defaultAudioLanguage": "en-GB", "channelId": "c"},
+        "status": {"privacyStatus": "private", "embeddable": True, "license": "youtube",
+                   "publicStatsViewable": True, "publishAt": "2027-01-01T00:00:00Z",
+                   "uploadStatus": "processed"},
+    }
+
+    def network(self, now=None, answer=None):
+        self.sent = []
+        found = json.dumps({"items": [now or self.NOW]}).encode()
+
+        def send(method, url, headers, body):
+            if url == server.TOKEN:
+                return {}, b'{"access_token":"t"}'
+            self.sent.append((method, url, body))
+            if method == "GET":
+                return {}, found
+            if isinstance(answer, Exception):
+                raise answer
+            made = self.VIDEO_ID if method == "PUT" else "item-id-0001"
+            return answer or ({}, json.dumps({"id": made}).encode())
+
+        patch = mock.patch.object(server, "send", send)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def change(self, key, **changes):
+        return server.call("youtube_update", {"account": "prof-rod", "idempotency_key": key,
+                                              "video_id": self.VIDEO_ID, **changes})[0]
+
+    def test_making_public_keeps_the_settings_and_leaves_the_text(self):
+        self.network()
+        self.assertEqual(self.change("u1", privacy="public")["state"], "published")
+        method, url, body = self.sent[-1]
+        self.assertEqual((method, url), ("PUT", f"{server.VIDEOS}?part=status"))
+        self.assertEqual(json.loads(body), {"id": self.VIDEO_ID, "status": {
+            "privacyStatus": "public", "embeddable": True, "license": "youtube",
+            "publicStatsViewable": True}})
+
+    def test_new_text_keeps_the_rest_of_the_snippet(self):
+        self.network()
+        self.change("u2", title="New")
+        _, url, body = self.sent[-1]
+        self.assertTrue(url.endswith("?part=snippet"))
+        self.assertEqual(json.loads(body)["snippet"], {
+            "title": "New", "categoryId": "27", "description": "Keep", "tags": ["a"],
+            "defaultAudioLanguage": "en-GB"})
+
+    def test_an_update_naming_another_video_is_unknown(self):
+        for number, body in enumerate((b"null", b"{}", b'{"id":"another-video"}')):
+            self.network(answer=({}, body))
+            with self.assertRaises(server.Uncertain):
+                self.change(f"bad{number}", privacy="public")
+            self.assertEqual(self.change(f"bad{number}", privacy="public")["state"], "unknown")
+
+    def test_an_audio_language_is_never_left_to_reset(self):
+        sparse = {"snippet": {"title": "Old", "categoryId": "27"}, "status": {}}
+        self.network(sparse)
+        self.assertEqual(self.change("s1", title="New")["state"], "not_started")
+        self.assertEqual([method for method, _, _ in self.sent], ["GET"])
+        # Nothing was written, so the key is free.
+        self.assertEqual(self.change("s1", title="New", audio_language="en-GB")["state"],
+                         "published")
+        self.assertEqual(json.loads(self.sent[-1][2])["snippet"], {
+            "title": "New", "categoryId": "27", "defaultAudioLanguage": "en-GB"})
+
+    def test_an_unreadable_video_is_not_written(self):
+        for now, changes in (
+            ({"snippet": {}, "status": {}}, {"title": "New"}),
+            ({"snippet": {}, "status": {"privacyStatus": "private"}}, {"privacy": "public"}),
+        ):
+            self.network(now)
+            self.assertEqual(self.change("u3", **changes)["state"], "not_started")
+            self.assertEqual([method for method, _, _ in self.sent], ["GET"])
+        self.assertEqual(self.change("u3")["state"], "not_started")
+
+    def test_a_playlist_add_is_sent_once(self):
+        self.network()
+        args = {"account": "prof-rod", "idempotency_key": "p1", "video_id": self.VIDEO_ID,
+                "playlist_id": "PL0123456789"}
+        first = server.call("youtube_playlist_add", args)
+        self.assertEqual(first[0]["remote_id"], "item-id-0001")
+        self.assertEqual(server.call("youtube_playlist_add", args), first)
+        self.assertEqual(len(self.sent), 1)
+        self.network(answer=TimeoutError())
+        with self.assertRaises(server.Uncertain):
+            server.call("youtube_playlist_add", dict(args, idempotency_key="p2"))
 
 
 class Wire(Root):
@@ -207,6 +397,10 @@ class Wire(Root):
 
 @unittest.skipUnless(os.environ.get("CHAPERONE_BIN"), "CHAPERONE_BIN is not set")
 class Gated(Root):
+    def test_the_shipped_policy_denies_update(self):
+        policy = (HERE / "chaperone.yaml").read_text()
+        self.assertIn("  youtube_update:\n    mode: deny\n", policy)
+
     def test_without_a_terminal_nothing_is_published_and_status_says_so(self):
         requests = [
             {"jsonrpc": "2.0", "id": number, "method": "tools/call",
