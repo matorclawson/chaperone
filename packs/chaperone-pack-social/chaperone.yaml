@@ -20,6 +20,14 @@ tools:
     mode: deny
   youtube_playlist_add:
     mode: confirm
+  # Off until you accept what "Before live use" in the README leaves open; then
+  # set the ones you want to confirm.
+  x_post:
+    mode: deny
+  linkedin_post:
+    mode: deny
+  instagram_publish:
+    mode: deny
   # Publishes nothing: it can only stop an unused key from ever publishing.
   publish_close:
     mode: allow-write

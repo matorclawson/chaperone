@@ -1,10 +1,9 @@
-# chaperone-pack-social (proposed)
+# chaperone-pack-social
 
 The publish contract for `youtube`, `linkedin`, `instagram` and `x`, and the
-ledger that makes a repeated call safe. **Of the operations,
-the
-YouTube ones, `publish_status` and `publish_close` exist.** They have run against a faked network only:
-nothing has been published with it.
+ledger that makes a repeated call safe. Every tool below exists, except that
+`instagram_publish` publishes Reels only. **All of it has run against a faked
+network only: nothing has been published with it, and no credential read.**
 
 ## Run
 
@@ -21,6 +20,14 @@ One server serves one account. `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` and
 `ducktyper.<account>.<variable>`. Google may force a video uploaded by an
 unaudited API project to stay private.
 
+The other networks take a ready access token, and this pack does not renew it:
+
+| Network | Token | Also set | Lifetime |
+| --- | --- | --- | --- |
+| X | `X_ACCESS_TOKEN` (OAuth 2.0 user token; `tweet.write`, `users.read`, `media.write`) | | two hours unless issued with `offline.access`, by X's documentation |
+| LinkedIn | `LINKEDIN_ACCESS_TOKEN` (`w_member_social` or `w_organization_social`) | `LINKEDIN_AUTHOR`, the person or organization URN; `LINKEDIN_VERSION`? (default `202611`) | not confirmed here |
+| Instagram | `INSTAGRAM_ACCESS_TOKEN` (Facebook Login; the Instagram Login kind cannot upload a file) | `INSTAGRAM_USER_ID` | chosen when the token is configured |
+
 ## Call
 
 An MCP server over stdio, run as
@@ -33,19 +40,19 @@ An MCP server over stdio, run as
 | `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
 | `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
 | `youtube_playlist_add` | `video_id`, `playlist_id` |
-| `linkedin_post` | `text`, `media`?, `title`? |
-| `instagram_publish` | `kind` (`reel`, `image`, `carousel`), `caption`, `media` |
-| `x_post` | `text`, `media`?, `reply_to`? (for threads) |
+| `linkedin_post` | `author` (URN), `text`, `media`? (one image or mp4), `media_sha256`?, `title`? |
+| `instagram_publish` | `user_id`, `kind` (`reel`), `caption`, `media` (one mp4), `media_sha256` |
+| `x_post` | `user_id`, `text`, `media`? (up to 4 images, or one mp4), `media_sha256`?, `reply_to`? (for threads) |
 
 - `account` is a configured name, never a token or a network id.
 - Media are paths under `CHAPERONE_MEDIA_ROOT` on the same machine. `media` is a
-  list of paths.
+  list of paths, and `media_sha256` their digests in the same order.
 - `idempotency_key`: 1 to 128 of `A-Za-z0-9_.:-`, one for each post, target and
   revision. Store it before the first call.
 - `video_sha256` binds the approval to the contents. An empty file or one that
-  differs is refused before anything is sent. One that changes during the upload
-  has its last block held back and is left `unknown`: Google's resumable upload
-  guide does not say that an incomplete upload creates no video.
+  differs is refused before anything is sent. Uploads send a private copy made
+  while checking it, so a later change to the file does not reach the network.
+  The copy needs as much free space as the file, in the temporary folder.
 - Scheduling stays with the caller.
 
 `youtube_update` reads the video and at once sends back what it does not change,
@@ -62,6 +69,26 @@ and denies one it cannot show in 2000 characters, the tool name and every field
 included. So a long `description` is refused today, well under YouTube's 5000
 bytes. It is not moved to a file, because then you would approve text you had not
 seen. A caller's timeout must also cover the approval and the upload.
+
+## The other networks
+
+On all three, media is uploaded first and **nothing is public until the last
+request**. A failure before it is `not_started`, so the same key can be used
+again; an upload the network took is left unused there. Only that last request
+can leave a key `unknown`.
+
+- LinkedIn's markup characters in `text` are escaped, so the post reads as you
+  approved it, except that `#` before a letter or digit is left to make a
+  hashtag. A hashtag with `_` is sent as `#a\_b`; whether LinkedIn keeps it
+  whole is not known. Mentions are not supported.
+- A LinkedIn post over about 1,800 characters, like a long YouTube description,
+  does not fit the approval prompt.
+- LinkedIn video waits until LinkedIn reports it processed. If the token may not
+  read that, the post is `not_started`.
+
+Not checked against the live services, and not all of it against their
+documentation: LinkedIn's image upload request, a person as LinkedIn author
+(its examples use organizations), and X's limits for images.
 
 ## Outcome
 
@@ -159,11 +186,25 @@ verifies the operator's approval of the exact post before it runs. Proposed:
 `chaperone-maintainer` owns the core change. A short-lived OpenPassword grant
 bound to the same digest is the other form the ruling allows.
 
+## Before live use
+
+- **The shipped policy denies `x_post`, `linkedin_post` and
+  `instagram_publish`.** Set one to `confirm` to use it.
+- For those three the destination is in what you approve: `author` and
+  `user_id` must match the server's settings, and X is asked whose the token is.
+  **For YouTube it is not yet:** the call shows the account's name, and the
+  channel is whichever the refresh token belongs to.
+- **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
+  Instagram. It has not been established from their documentation, and releasing
+  a key after a failed upload rests on it.
+
 ## Open
 
-- **Instagram images** are fetched by Instagram from a public URL. Where to
-  host them is not decided.
-- **Token renewal** for each network is not designed.
+- **Instagram images and carousels** are fetched by Instagram from a public URL.
+  Where to host them is not decided.
+- **Token renewal** is not built. X's two-hour token makes this the first need;
+  renewing it means storing a refresh token, which is a decision about where a
+  program may write a secret.
 - **Permalinks.** Chaperone's redaction removes an Instagram permalink, and
-  stays as it is. The pack will return `remote_id`, and `shortcode` as its own
-  field for Instagram, and no permalink there.
+  stays as it is. The pack returns `remote_id`, and `shortcode` as its own field,
+  and no permalink there.

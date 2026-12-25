@@ -96,7 +96,7 @@ class Upload(Root):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.state(), "not_started")
 
-    def test_a_video_changed_during_the_upload_is_unknown(self):
+    def test_a_video_changed_during_the_upload_does_not_reach_the_network(self):
         self.network()
         fake = server.send
 
@@ -106,10 +106,8 @@ class Upload(Root):
             return fake(method, url, headers, body)
 
         with mock.patch.object(server, "send", change):
-            with self.assertRaises(server.Uncertain):
-                self.upload()
-        self.assertLess(len(self.received), len(VIDEO))
-        self.assertEqual(self.state(), "unknown")
+            self.assertEqual(self.upload()["state"], "published")
+        self.assertEqual(self.received, VIDEO)
 
     def close(self):
         return server.call("publish_close", {"idempotency_key": self.args["idempotency_key"]})

@@ -1,4 +1,5 @@
-"""Stdio MCP server that publishes, to run behind wrap-mcp. So far: YouTube.
+"""Stdio MCP server that publishes, to run behind wrap-mcp. YouTube is here; X, LinkedIn and
+Instagram are in the modules of those names.
 
 A reply is a known outcome. When a video may have gone live and that cannot be
 told, the server ends without replying, so the v2 receipt says `uncertain`.
@@ -15,11 +16,15 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import instagram
 import ledger
+import linkedin
+import x
 
 TOKEN = "https://oauth2.googleapis.com/token"
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
@@ -32,6 +37,8 @@ VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
 PLAYLIST_ITEMS = "https://www.googleapis.com/youtube/v3/playlistItems"
 SECURITY = "/usr/bin/security"
 TIMEOUT = 300
+# Set once the request that publishes is on its way.
+PUBLISHING = False
 SECRETS = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
 
 
@@ -136,8 +143,8 @@ class Checked:
     has been sent by then, so the outcome is not known.
     """
 
-    def __init__(self, file, size, sha256):
-        self.file, self.left, self.sha256 = file, size, sha256
+    def __init__(self, file, size, sha256, changed=Uncertain):
+        self.file, self.left, self.sha256, self.changed = file, size, sha256, changed
         self.hash = hashlib.sha256()
 
     def read(self, amount=65536):
@@ -147,20 +154,138 @@ class Checked:
         self.hash.update(block)
         self.left -= len(block)
         if not block or (not self.left and self.hash.hexdigest() != self.sha256):
-            raise Uncertain("the video changed during the upload")
+            raise self.changed("the video changed during the upload")
         return block
 
 
-def approved(file, size, sha256):
-    """Refuses, before anything is sent, a file other than the approved one."""
+def approved(opened, file, size, sha256):
+    """A private copy of the approved file, or a refusal before anything is sent.
+
+    What is uploaded is the copy, which has no name, so a later change to the
+    file cannot reach the network.
+    """
     if not size:
-        raise NotSent("the video is empty")
-    found = hashlib.sha256()
-    while block := file.read(1024 * 1024):
-        found.update(block)
-    if found.hexdigest() != sha256:
-        raise NotSent("the video is not the one that was approved")
-    file.seek(0)
+        raise NotSent("the media is empty")
+    found, left = hashlib.sha256(), size
+    try:
+        copy = opened.enter_context(tempfile.TemporaryFile())
+        while left and (block := file.read(min(1024 * 1024, left))):
+            copy.write(block)
+            found.update(block)
+            left -= len(block)
+        copy.seek(0)
+    except OSError:
+        raise NotSent("cannot make a copy of the media") from None
+    if left or found.hexdigest() != sha256:
+        raise NotSent("the media is not the one that was approved")
+    return copy
+
+
+# What the other networks' modules use, besides the above.
+Hash = hashlib.sha256
+JSON = {"Content-Type": "application/json"}
+
+
+def raw(method, url, headers, body):
+    """A step that publishes nothing: whatever goes wrong, nothing was sent."""
+    try:
+        return send(method, url, headers, body)
+    except urllib.error.HTTPError as error:
+        raise NotSent(f"HTTP {error.code} from {urllib.parse.urlsplit(url).hostname}") from None
+    except (OSError, http.client.HTTPException):
+        raise NotSent(f"cannot reach {urllib.parse.urlsplit(url).hostname}") from None
+
+
+def step(method, url, headers, body):
+    """`raw`, for an answer that must be a JSON object."""
+    _, data = raw(method, url, headers, body)
+    try:
+        answer = json.loads(data) if data else {}
+    except ValueError:
+        raise NotSent("an answer is not JSON") from None
+    if not isinstance(answer, dict):
+        raise NotSent("an answer is not a JSON object")
+    return answer
+
+
+def field(answer, *path):
+    for name in path:
+        answer = answer.get(name) if isinstance(answer, dict) else None
+    return answer if isinstance(answer, str) else ""
+
+
+def final(url, headers, body):
+    """The one request that publishes."""
+    global PUBLISHING
+    PUBLISHING = True
+    try:
+        return send("POST", url, headers, body)
+    except urllib.error.HTTPError as error:
+        if refusal(error):
+            raise Refused(f"http_{error.code}") from None
+        raise Uncertain(f"HTTP {error.code} to the post") from None
+    except (OSError, http.client.HTTPException):
+        raise Uncertain("no answer to the post") from None
+
+
+def confirmed(data, *path):
+    """The id a successful publish names."""
+    try:
+        answer = json.loads(data)
+    except ValueError:
+        answer = None
+    found = field(answer, *path)
+    if not found:
+        raise Uncertain("the answer to the post has no id")
+    return found
+
+
+def bearer(account, name):
+    return {"Authorization": f"Bearer {secret(account, name)}"}
+
+
+def paired(args, most):
+    """The media paths and their hashes."""
+    names, hashes = args.get("media", []), args.get("media_sha256", [])
+    if len(names) != len(hashes) or len(names) > most:
+        raise NotSent(f"give at most {most} media, each with its sha256")
+    if not all(isinstance(name, str) for name in names) or not all(
+            isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
+        raise NotSent("media are paths and media_sha256 lowercase hex digests")
+    return names, hashes
+
+
+def approved_media(opened, name, sha256, limit):
+    """An open file that is the approved one, and its size."""
+    file, size = opened.enter_context(media(name))
+    if size > limit:
+        raise NotSent(f"the media is over {limit} bytes")
+    return approved(opened, file, size, sha256), size
+
+
+def blocks(file, size, sha256, amount):
+    """The file in pieces. Raises after the last if it was not the approved one,
+    which is before anything that could publish."""
+    seen, left = hashlib.sha256(), size
+    while left:
+        block = file.read(min(amount, left))
+        if not block:
+            raise NotSent("the media changed during the upload")
+        seen.update(block)
+        left -= len(block)
+        if not left and seen.hexdigest() != sha256:
+            raise NotSent("the media changed during the upload")
+        yield block
+
+
+def multipart(values, name, data):
+    boundary = "chaperone" + os.urandom(16).hex()
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+             .encode() for key, value in values.items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="part"'
+                 "\r\nContent-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
 
 
 def upload(token, args, file, size):
@@ -196,6 +321,8 @@ def upload(token, args, file, size):
     target = urllib.parse.urlsplit(session)
     if target.scheme != "https" or target.hostname != "www.googleapis.com":
         raise NotSent("YouTube gave no upload address")
+    global PUBLISHING
+    PUBLISHING = True
     try:
         _, data = send("PUT", session, dict(auth, **{
             "Content-Type": "video/mp4", "Content-Length": str(size),
@@ -213,6 +340,7 @@ def upload(token, args, file, size):
 
 
 TEXT = {"type": "string"}
+TEXTS = {"type": "array", "items": TEXT}
 UPLOAD_FIELDS = {
     "account": TEXT, "idempotency_key": TEXT, "video": TEXT, "video_sha256": TEXT,
     "title": TEXT, "description": TEXT,
@@ -282,8 +410,10 @@ def whole(name, sha256, limit):
 
 def post_small(url, token, content_type, body, method="POST"):
     """One request that changes a video. The answer, or why there is none."""
+    global PUBLISHING
     headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type,
                "Content-Length": str(len(body))}
+    PUBLISHING = True
     try:
         _, data = send(method, url, headers, body)
         return json.loads(data)
@@ -309,6 +439,8 @@ def publish(tool, args, local, prepare):
     everything that can fail without publishing and returns the call that
     publishes, which gives back the outcome.
     """
+    global PUBLISHING
+    PUBLISHING = False
     path, key = database(), args["idempotency_key"]
     content = ledger.digest(tool, {k: v for k, v in args.items() if k not in local}, [])
     try:
@@ -328,6 +460,14 @@ def publish(tool, args, local, prepare):
                     result = {"state": "failed", "reason": str(error)}
                     post.record(result)
                     return result
+                except Uncertain:
+                    raise
+                except Exception as error:
+                    if PUBLISHING:
+                        raise
+                    # Such as a reply shaped as nothing expects.
+                    post.release()
+                    raise NotSent(f"failed before publishing: {type(error).__name__}") from None
                 try:
                     post.record(result)
                 except (OSError, sqlite3.Error):
@@ -346,8 +486,8 @@ def youtube_upload(args):
     check(args)
 
     def prepare(opened):
-        file, size = opened.enter_context(media(args["video"]))
-        approved(file, size, args["video_sha256"])
+        original, size = opened.enter_context(media(args["video"]))
+        file = approved(opened, original, size, args["video_sha256"])
         token = access_token(args["account"])
 
         def run():
@@ -570,6 +710,10 @@ TOOLS = {
 }
 
 
+for network in (x, linkedin, instagram):
+    TOOLS.update(network.tools(sys.modules[__name__]))
+
+
 def call(name, args):
     """(outcome, whether it is an error)."""
     if name not in TOOLS:
@@ -579,7 +723,8 @@ def call(name, args):
     except NotSent as error:
         return {"state": "not_started", "reason": str(error)}, True
     # For the two ledger tools, any state read from the ledger is an answer.
-    return result, name.startswith("youtube_") and result["state"] != "published"
+    ledger_tool = name in ("publish_status", "publish_close")
+    return result, not ledger_tool and result["state"] != "published"
 
 
 def respond(message):

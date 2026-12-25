@@ -1,0 +1,305 @@
+import email.message
+import hashlib
+import json
+import os
+import unittest
+from unittest import mock
+
+import instagram
+import linkedin
+import server
+import x
+from test_server import HERE, Root, http
+
+PNG, MP4 = b"png bytes" * 100, b"mp4 bytes" * 1000
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def reply(body=None, **headers):
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+    return message, b"" if body is None else json.dumps(body).encode()
+
+
+class Network(Root):
+    """Routes each request by a piece of its URL; the last request that
+    publishes is named in FINAL."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "media/a.png").write_bytes(PNG)
+        (self.root / "media/v.mp4").write_bytes(MP4)
+        env = {"LINKEDIN_AUTHOR": "urn:li:organization:5", "INSTAGRAM_USER_ID": "17",
+               "X_ACCESS_TOKEN": "test-x", "LINKEDIN_ACCESS_TOKEN": "test-li",
+               "INSTAGRAM_ACCESS_TOKEN": "test-ig"}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for module in (x, linkedin, instagram):
+            quiet = mock.patch.object(module.time, "sleep")
+            quiet.start()
+            self.addCleanup(quiet.stop)
+
+    def network(self, routes):
+        self.sent = []
+
+        def send(method, url, headers, body):
+            if hasattr(body, "read"):
+                body = b"".join(iter(lambda: body.read(8192), b""))
+            self.sent.append((method, url, headers, body))
+            for part, answer in routes:
+                if part in url:
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+            raise AssertionError(f"unexpected request {url}")
+
+        patch = mock.patch.object(server, "send", send)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def post(self, tool, key="k1", **fields):
+        target = {"x_post": {"user_id": "42"}, "instagram_publish": {"user_id": "17"},
+                  "linkedin_post": {"author": "urn:li:organization:5"}}[tool]
+        return server.call(tool, {"account": "prof-rod", "idempotency_key": key,
+                                  **target, **fields})[0]
+
+
+X_ROUTES = [
+    ("users/me", reply({"data": {"id": "42"}})),
+    ("initialize", reply({"data": {"id": "900"}})),
+    ("/append", reply({})),
+    ("/finalize", reply({"data": {"processing_info": {"state": "pending",
+                                                     "check_after_secs": 1}}})),
+    ("command=STATUS", reply({"data": {"processing_info": {"state": "succeeded"}}})),
+    ("/2/tweets", reply({"data": {"id": "123"}})),
+]
+
+
+class X(Network):
+    def test_media_goes_up_and_one_post_is_made(self):
+        self.network(X_ROUTES)
+        args = {"text": "hi #duck", "media": ["v.mp4"], "media_sha256": [digest(MP4)]}
+        first = self.post("x_post", **args)
+        self.assertEqual(first, {"state": "published", "remote_id": "123",
+                                 "url": "https://x.com/i/status/123"})
+        self.assertEqual(self.post("x_post", **args), first)
+        self.assertEqual(len(self.sent), 6)
+        self.assertIn(MP4, self.sent[2][3])
+        self.assertEqual(json.loads(self.sent[-1][3]),
+                         {"text": "hi #duck", "media": {"media_ids": ["900"]}})
+
+    def test_only_the_post_itself_can_leave_a_key_unknown(self):
+        args = {"text": "hi", "media": ["a.png"], "media_sha256": [digest(PNG)]}
+        for part in ("initialize", "/append", "/finalize"):
+            self.network([(part, TimeoutError())] + X_ROUTES)
+            self.assertEqual(self.post("x_post", **args)["state"], "not_started", part)
+        self.network([("/2/tweets", http(403))] + X_ROUTES)
+        self.assertEqual(self.post("x_post", **args)["state"], "failed")
+        for number, answer in enumerate((TimeoutError(), http(500), reply({}), reply(None))):
+            self.network([("/2/tweets", answer)] + X_ROUTES)
+            with self.assertRaises(server.Uncertain):
+                self.post("x_post", f"lost{number}", text="hi")
+            self.assertEqual(self.post("x_post", f"lost{number}", text="hi")["state"], "unknown")
+            self.assertEqual(len(self.sent), 2)
+
+    def test_a_malformed_processing_reply_leaves_the_key_free(self):
+        args = {"text": "hi", "media": ["v.mp4"], "media_sha256": [digest(MP4)]}
+        for delay in ("soon", None, [1], {}):
+            bad = reply({"data": {"processing_info": {"state": "pending",
+                                                      "check_after_secs": delay}}})
+            self.network([("/finalize", bad)] + X_ROUTES)
+            self.assertEqual(self.post("x_post", **args)["state"], "not_started", delay)
+            self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
+        self.network(X_ROUTES)
+        self.assertEqual(self.post("x_post", **args)["state"], "published")
+
+    def test_a_file_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(X_ROUTES)
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            result = self.post("x_post", text="hi", media=["v.mp4"], media_sha256=[digest(MP4)])
+        self.assertEqual(result["state"], "published")
+        self.assertIn(MP4, self.sent[2][3])
+
+    def test_another_users_token_uploads_nothing(self):
+        self.network([("users/me", reply({"data": {"id": "43"}}))] + X_ROUTES)
+        result = self.post("x_post", text="hi", media=["a.png"], media_sha256=[digest(PNG)])
+        self.assertEqual(result["state"], "not_started")
+        self.assertEqual([s[1] for s in self.sent], [x.ME])
+
+    def test_an_empty_user_id_never_matches_an_unreadable_identity(self):
+        for body in ({}, {"data": {}}, {"data": {"id": 42}}, None):
+            self.network([("users/me", reply(body))] + X_ROUTES)
+            for number, user in enumerate(("", "42")):
+                result = self.post("x_post", f"e{number}", text="hi", user_id=user)
+                self.assertEqual(result["state"], "not_started", (body, user))
+            self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
+
+    def test_bad_posts_send_nothing(self):
+        self.network([])
+        for fields in (
+            {"text": ""},
+            {"text": "t", "media": ["a.png"], "media_sha256": []},
+            {"text": "t", "media": ["a.png"], "media_sha256": ["0" * 64]},
+            {"text": "t", "media": ["a.png", "v.mp4"], "media_sha256": [digest(PNG), digest(MP4)]},
+            {"text": "t", "reply_to": "../1"},
+        ):
+            self.assertEqual(self.post("x_post", **fields)["state"], "not_started", fields)
+        self.assertEqual(self.sent, [])
+
+
+SHARE = reply(None, x_restli_id="urn:li:share:77")
+
+
+class LinkedIn(Network):
+    def routes(self):
+        half = len(MP4) // 2
+        parts = [{"firstByte": a, "lastByte": b, "uploadUrl": f"https://www.linkedin.com/up/{a}"}
+                 for a, b in ((0, half - 1), (half, len(MP4) - 1))]
+        return [
+            ("images?action", reply({"value": {
+                "image": "urn:li:image:I1", "uploadUrl": "https://www.linkedin.com/up/i"}})),
+            ("videos?action=initialize", reply({"value": {
+                "video": "urn:li:video:V1", "uploadInstructions": parts, "uploadToken": "t"}})),
+            ("/up/", reply(None, ETag='"tag"')),
+            ("action=finalize", reply({})),
+            ("videos/urn", reply({"status": "AVAILABLE"})),
+            ("/rest/posts", SHARE),
+        ]
+
+    def test_text_is_escaped_and_hashtags_are_kept(self):
+        self.network(self.routes())
+        result = self.post("linkedin_post", text="a (b) @c #duck # d_e")
+        self.assertEqual(result["remote_id"], "urn:li:share:77")
+        body = json.loads(self.sent[-1][3])
+        self.assertEqual(body["commentary"], "a \\(b\\) \\@c #duck \\# d\\_e")
+        self.assertEqual(body["author"], "urn:li:organization:5")
+        self.assertEqual(self.sent[-1][2]["Linkedin-Version"], linkedin.VERSION)
+
+    def test_an_image_and_a_video_are_attached(self):
+        for number, (name, data, urn) in enumerate((("a.png", PNG, "urn:li:image:I1"),
+                                                    ("v.mp4", MP4, "urn:li:video:V1"))):
+            self.network(self.routes())
+            result = self.post("linkedin_post", f"m{number}", text="hi", media=[name],
+                               media_sha256=[digest(data)])
+            self.assertEqual(result["state"], "published", result)
+            uploaded = b"".join(s[3] for s in self.sent if "/up/" in s[1])
+            self.assertEqual(uploaded, data)
+            self.assertEqual(json.loads(self.sent[-1][3])["content"]["media"]["id"], urn)
+
+    def test_a_video_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(self.routes())
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            result = self.post("linkedin_post", text="hi", media=["v.mp4"],
+                               media_sha256=[digest(MP4)])
+        self.assertEqual(result["state"], "published")
+        self.assertEqual(b"".join(s[3] for s in self.sent if "/up/" in s[1]), MP4)
+
+    def test_hashtags_with_punctuation(self):
+        for text, sent in (("#rust2026", "#rust2026"), ("#prof_rod", "#prof\\_rod"),
+                           ("#a-b.", "#a-b."), ("C# (x)", "C\\# \\(x\\)")):
+            self.assertEqual(linkedin.commentary(text), sent)
+
+    def test_the_token_goes_to_no_other_host(self):
+        elsewhere = reply({"value": {"image": "urn:li:image:I1",
+                                     "uploadUrl": "https://linkedin.com.example.org/up"}})
+        self.network([("images?action", elsewhere)] + self.routes())
+        result = self.post("linkedin_post", text="hi", media=["a.png"],
+                           media_sha256=[digest(PNG)])
+        self.assertEqual(result["state"], "not_started")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_changed_author_setting_sends_nothing(self):
+        self.network([])
+        with mock.patch.dict(os.environ, {"LINKEDIN_AUTHOR": "urn:li:organization:6"}):
+            self.assertEqual(self.post("linkedin_post", text="hi")["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
+    def test_an_unnamed_post_is_unknown(self):
+        self.network([("/rest/posts", reply(None))])
+        with self.assertRaises(server.Uncertain):
+            self.post("linkedin_post", text="hi")
+        self.assertEqual(self.post("linkedin_post", text="hi")["state"], "unknown")
+
+
+class Instagram(Network):
+    ROUTES = [
+        ("upload_type", reply({"id": "55", "uri": "https://rupload.facebook.com/u/55"})),
+        ("rupload", reply({"success": True})),
+        ("status_code", reply({"status_code": "FINISHED"})),
+        ("media_publish", reply({"id": "66"})),
+        ("shortcode", reply({"shortcode": "DEaB3xYz9Qk"})),
+    ]
+
+    def reel(self, key="k1"):
+        return self.post("instagram_publish", key, kind="reel", caption="hi", media=["v.mp4"],
+                         media_sha256=[digest(MP4)])
+
+    def test_a_reel_is_published_once_with_its_shortcode(self):
+        self.network(self.ROUTES)
+        first = self.reel()
+        self.assertEqual(first, {"state": "published", "remote_id": "66",
+                                 "shortcode": "DEaB3xYz9Qk"})
+        self.assertEqual(self.reel(), first)
+        self.assertEqual(len(self.sent), 5)
+        self.assertEqual(self.sent[1][3], MP4)
+
+    def test_before_publish_nothing_is_sent_and_after_it_is_published(self):
+        for part, answer in (("rupload", TimeoutError()),
+                             ("status_code", reply({"status_code": "ERROR"}))):
+            self.network([(part, answer)] + self.ROUTES)
+            self.assertEqual(self.reel()["state"], "not_started", part)
+        self.network([("shortcode", TimeoutError())] + self.ROUTES)
+        self.assertEqual(self.reel(), {"state": "published", "remote_id": "66"})
+        self.network([("media_publish", TimeoutError())] + self.ROUTES)
+        with self.assertRaises(server.Uncertain):
+            self.reel("k2")
+
+    def test_a_video_edited_after_the_check_is_not_what_goes_up(self):
+        self.network(self.ROUTES)
+        fake = server.send
+
+        def edit(method, url, headers, body):
+            (self.root / "media/v.mp4").write_bytes(MP4[::-1])
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", edit):
+            self.assertEqual(self.reel()["state"], "published")
+        self.assertEqual(self.sent[1][3], MP4)
+
+    def test_a_changed_user_setting_sends_nothing(self):
+        self.network([])
+        with mock.patch.dict(os.environ, {"INSTAGRAM_USER_ID": "18"}):
+            self.assertEqual(self.reel()["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
+    def test_the_shipped_policy_denies_all_three(self):
+        policy = (HERE / "chaperone.yaml").read_text()
+        for tool in ("x_post", "linkedin_post", "instagram_publish"):
+            self.assertIn(f"  {tool}:\n    mode: deny\n", policy)
+
+    def test_images_are_not_built(self):
+        self.network([])
+        result = self.post("instagram_publish", kind="image", caption="x", media=["a.png"],
+                           media_sha256=[digest(PNG)])
+        self.assertEqual(result["state"], "not_started")
+
+
+if __name__ == "__main__":
+    unittest.main()
