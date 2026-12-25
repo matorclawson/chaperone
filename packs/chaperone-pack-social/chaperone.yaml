@@ -1,0 +1,18 @@
+# Publishing asks every time, and is denied where there is no terminal to ask on.
+# Do not change it to allow-write: see "Approval" in the README.
+version: 1
+default: deny
+limits:
+  max_output_bytes: 4096
+  max_repeats: 3
+  max_calls: 10
+  window_seconds: 60
+tools:
+  youtube_upload:
+    mode: confirm
+  # Publishes nothing: it can only stop an unused key from ever publishing.
+  publish_close:
+    mode: allow-write
+  publish_status:
+    mode: read-only
+    effect: read
