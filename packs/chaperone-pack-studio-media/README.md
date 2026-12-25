@@ -64,6 +64,7 @@ Agy did not list a linked folder, so copy it instead, and copy it again after an
 update (`~/.gemini/config/skills/`):
 
 ```sh
+mkdir -p ~/.gemini/config/skills
 cp -R /absolute/path/to/packs/chaperone-pack-studio-media ~/.gemini/config/skills/
 ```
 
