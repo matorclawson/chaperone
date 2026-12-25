@@ -158,11 +158,15 @@ _gates: dict = {}
 _gates_lock = threading.Lock()
 
 
-def _gate(policy: Optional[str], receipts: Optional[str], binary: Optional[str]) -> _Gate:
+def _gate(
+    policy: Optional[str], receipts: Optional[str], binary: Optional[str], v2: bool
+) -> _Gate:
     command = [_find(binary), "gate"]
     for flag, path in (("--policy", policy), ("--receipts", receipts)):
         if path is not None:
             command += [flag, os.path.abspath(os.fspath(path))]
+    if v2:
+        command.append("--receipts-v2")
     with _gates_lock:
         return _gates.setdefault((os.getpid(), *command), _Gate(command))
 
@@ -194,6 +198,7 @@ def harden(
     policy: Optional[str] = None,
     receipts: Optional[str] = None,
     binary: Optional[str] = None,
+    receipts_v2: bool = False,
 ):
     """Put a function behind the policy gate.
 
@@ -202,6 +207,7 @@ def harden(
     must be JSON values.
     What it returns must be one too, and comes back redacted; a value over the
     output ceiling comes back as truncated text.
+    `receipts_v2` writes v2 receipts, which signed approval needs.
     """
 
     def decorate(function):
@@ -221,7 +227,7 @@ def harden(
             # What the function would fill in itself is part of the call.
             given.apply_defaults()
             arguments = dict(given.arguments)
-            gate = _gate(policy, receipts, binary)
+            gate = _gate(policy, receipts, binary, receipts_v2)
             call = gate.next_id()
             params = {"name": name, "arguments": arguments}
             request = {"jsonrpc": "2.0", "id": call, "method": "tools/call", "params": params}

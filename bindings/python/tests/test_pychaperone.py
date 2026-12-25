@@ -181,5 +181,16 @@ class Bindings(unittest.TestCase):
             pychaperone.scrub("password=hunter2", binary="/nonexistent")
 
 
+    def test_harden_v2(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder).resolve()
+            policy = folder / "chaperone.yaml"
+            policy.write_text("version: 1\ntools:\n  t:\n    mode: allow-write\n")
+            log = folder / "receipts.jsonl"
+            t = pychaperone.harden("t", policy=policy, receipts=log, receipts_v2=True)(lambda: 1)
+            self.assertEqual(t(), 1)
+            self.assertIn("side-effect-receipt/v2", log.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
