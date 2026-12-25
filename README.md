@@ -158,6 +158,11 @@ against a real Keychain item here.
   including one the server puts there. Every other rule still applies, so a link
   whose query holds a `token=` or a known key prefix is still redacted.
   `chaperone run` ignores the setting.
+- A tool's `allowed_url_path_hosts: www.instagram.com,youtu.be` does the same
+  for the path of an `https` URL, so that a permalink arrives whole. Hosts are
+  matched exactly, so list `www.` names too. A path runs through `;` and `,`, so
+  text joined to a link by one of them counts as part of it. A secret that only looks random,
+  in such a path, reaches the model.
 - The same rule redacts some long file paths and URL paths, such as a permalink,
   and `signed_url_hosts` does not cover those. This is deliberate: a secret can
   look like a path. A tool that must hand something back should return a short

@@ -428,3 +428,23 @@ fn signed_urls_pass_only_for_the_tool_that_lists_the_host() {
         assert!(Policy::parse(&text).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn a_permalink_passes_only_for_the_tool_that_lists_its_host() {
+    let url = "https://www.instagram.com/reel/DEaB3xYz9Qk/";
+    let policy = "version: 1\ntools:\n  post:\n    mode: allow-write\n    allowed_url_path_hosts: www.instagram.com\n  other:\n    mode: allow-write\n";
+    let path = log("permalink");
+    let writer = ReceiptWriter::open(&path).unwrap();
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut gate = Gate::new(Policy::parse(policy).unwrap(), writer, &mut answer);
+    for (id, tool, passes) in [(1, "post", true), (2, "other", false)] {
+        gate.from_client(&call(id, tool, "{}"));
+        let out = to_client(&gate.from_server(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{url}"}}]}}}}"#
+        )));
+        assert_eq!(out.contains(url), passes, "{out}");
+    }
+}
