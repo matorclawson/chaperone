@@ -86,7 +86,7 @@ def video(s, headers, owner, file, size, sha256):
 
 
 def tools(s):
-    fields = {"account": s.TEXT, "idempotency_key": s.TEXT, "text": s.TEXT,
+    fields = {"account": s.TEXT, "idempotency_key": s.TEXT, "author": s.TEXT, "text": s.TEXT,
               "media": s.TEXTS, "media_sha256": s.TEXTS, "title": s.TEXT}
     optional = ("media", "media_sha256", "title")
 
@@ -98,14 +98,14 @@ def tools(s):
             raise s.NotSent("media must be png, jpeg, gif or mp4")
         if not args["text"]:
             raise s.NotSent("the post is empty")
-        author = os.environ.get("LINKEDIN_AUTHOR", "")
+        # The author is in the call, so the approver sees where it goes; LinkedIn
+        # refuses a token that may not post as that author.
+        author = args["author"]
         if not re.fullmatch(r"urn:li:(person|organization):[A-Za-z0-9_-]+", author):
-            raise s.NotSent("LINKEDIN_AUTHOR must be a person or organization URN")
+            raise s.NotSent("author must be a person or organization URN")
+        if author != os.environ.get("LINKEDIN_AUTHOR"):
+            raise s.NotSent("this server is not set up for that author")
         version = os.environ.get("LINKEDIN_VERSION", VERSION)
-        # The author is shown to the approver by the account's name only, so it
-        # is part of what the key stands for.
-        content = dict(args, author=author)
-
         def prepare(opened):
             media = names and s.approved_media(
                 opened, names[0], hashes[0], MAX_VIDEO if suffix == ".mp4" else MAX_IMAGE)
@@ -136,7 +136,7 @@ def tools(s):
 
             return run
 
-        return s.publish("linkedin_post", content, ("idempotency_key", "media"), prepare)
+        return s.publish("linkedin_post", args, ("idempotency_key", "media"), prepare)
 
     return {"linkedin_post": (linkedin_post, "Post to LinkedIn.", fields,
                               [n for n in fields if n not in optional])}

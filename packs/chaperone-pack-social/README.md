@@ -24,7 +24,7 @@ The other networks take a ready access token, and this pack does not renew it:
 
 | Network | Token | Also set | Lifetime |
 | --- | --- | --- | --- |
-| X | `X_ACCESS_TOKEN` (OAuth 2.0 user token; `tweet.write`, `media.write`) | | two hours unless issued with `offline.access`, by X's documentation |
+| X | `X_ACCESS_TOKEN` (OAuth 2.0 user token; `tweet.write`, `users.read`, `media.write`) | | two hours unless issued with `offline.access`, by X's documentation |
 | LinkedIn | `LINKEDIN_ACCESS_TOKEN` (`w_member_social` or `w_organization_social`) | `LINKEDIN_AUTHOR`, the person or organization URN; `LINKEDIN_VERSION`? (default `202611`) | not confirmed here |
 | Instagram | `INSTAGRAM_ACCESS_TOKEN` (Facebook Login; the Instagram Login kind cannot upload a file) | `INSTAGRAM_USER_ID` | chosen when the token is configured |
 
@@ -40,9 +40,9 @@ An MCP server over stdio, run as
 | `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
 | `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
 | `youtube_playlist_add` | `video_id`, `playlist_id` |
-| `linkedin_post` | `text`, `media`? (one image or mp4), `media_sha256`?, `title`? |
-| `instagram_publish` | `kind` (`reel`), `caption`, `media` (one mp4), `media_sha256` |
-| `x_post` | `text`, `media`? (up to 4 images, or one mp4), `media_sha256`?, `reply_to`? (for threads) |
+| `linkedin_post` | `author` (URN), `text`, `media`? (one image or mp4), `media_sha256`?, `title`? |
+| `instagram_publish` | `user_id`, `kind` (`reel`), `caption`, `media` (one mp4), `media_sha256` |
+| `x_post` | `user_id`, `text`, `media`? (up to 4 images, or one mp4), `media_sha256`?, `reply_to`? (for threads) |
 
 - `account` is a configured name, never a token or a network id.
 - Media are paths under `CHAPERONE_MEDIA_ROOT` on the same machine. `media` is a
@@ -188,10 +188,12 @@ bound to the same digest is the other form the ruling allows.
 
 ## Before live use
 
-- **The destination is not fully in what you approve.** The call shows the
-  account's name. The LinkedIn author, the Instagram user and the token behind a
-  name come from the environment, so whoever controls the environment controls
-  where an approved post goes.
+- **The shipped policy denies `x_post`, `linkedin_post` and
+  `instagram_publish`.** Set one to `confirm` to use it.
+- For those three the destination is in what you approve: `author` and
+  `user_id` must match the server's settings, and X is asked whose the token is.
+  **For YouTube it is not yet:** the call shows the account's name, and the
+  channel is whichever the refresh token belongs to.
 - **That unposted uploads stay unposted is assumed,** for X, LinkedIn and
   Instagram. It has not been established from their documentation, and releasing
   a key after a failed upload rests on it.

@@ -44,7 +44,7 @@ def container(s, auth, user, caption, file, size, sha256):
 
 
 def tools(s):
-    fields = {"account": s.TEXT, "idempotency_key": s.TEXT,
+    fields = {"account": s.TEXT, "idempotency_key": s.TEXT, "user_id": s.TEXT,
               "kind": {"type": "string", "enum": ["reel"]}, "caption": s.TEXT,
               "media": s.TEXTS, "media_sha256": s.TEXTS}
 
@@ -55,9 +55,9 @@ def tools(s):
         names, hashes = s.paired(args, 1)
         if len(names) != 1 or PurePosixPath(names[0]).suffix.lower() != ".mp4":
             raise s.NotSent("a reel is one mp4 file")
-        user = os.environ.get("INSTAGRAM_USER_ID", "")
-        if not ID.fullmatch(user):
-            raise s.NotSent("INSTAGRAM_USER_ID must be the account's numeric id")
+        user = args["user_id"]
+        if not ID.fullmatch(user) or user != os.environ.get("INSTAGRAM_USER_ID"):
+            raise s.NotSent("this server is not set up for that user_id")
 
         def prepare(opened):
             media = s.approved_media(opened, names[0], hashes[0], MAX_VIDEO)
@@ -85,7 +85,7 @@ def tools(s):
 
             return run
 
-        return s.publish("instagram_publish", dict(args, user=user),
+        return s.publish("instagram_publish", args,
                          ("idempotency_key", "media"), prepare)
 
     return {"instagram_publish": (instagram_publish, "Publish a Reel.", fields, list(fields))}

@@ -9,7 +9,7 @@ import instagram
 import linkedin
 import server
 import x
-from test_server import Root, http
+from test_server import HERE, Root, http
 
 PNG, MP4 = b"png bytes" * 100, b"mp4 bytes" * 1000
 
@@ -63,10 +63,14 @@ class Network(Root):
         self.addCleanup(patch.stop)
 
     def post(self, tool, key="k1", **fields):
-        return server.call(tool, {"account": "prof-rod", "idempotency_key": key, **fields})[0]
+        target = {"x_post": {"user_id": "42"}, "instagram_publish": {"user_id": "17"},
+                  "linkedin_post": {"author": "urn:li:organization:5"}}[tool]
+        return server.call(tool, {"account": "prof-rod", "idempotency_key": key,
+                                  **target, **fields})[0]
 
 
 X_ROUTES = [
+    ("users/me", reply({"data": {"id": "42"}})),
     ("initialize", reply({"data": {"id": "900"}})),
     ("/append", reply({})),
     ("/finalize", reply({"data": {"processing_info": {"state": "pending",
@@ -84,8 +88,8 @@ class X(Network):
         self.assertEqual(first, {"state": "published", "remote_id": "123",
                                  "url": "https://x.com/i/status/123"})
         self.assertEqual(self.post("x_post", **args), first)
-        self.assertEqual(len(self.sent), 5)
-        self.assertIn(MP4, self.sent[1][3])
+        self.assertEqual(len(self.sent), 6)
+        self.assertIn(MP4, self.sent[2][3])
         self.assertEqual(json.loads(self.sent[-1][3]),
                          {"text": "hi #duck", "media": {"media_ids": ["900"]}})
 
@@ -101,7 +105,7 @@ class X(Network):
             with self.assertRaises(server.Uncertain):
                 self.post("x_post", f"lost{number}", text="hi")
             self.assertEqual(self.post("x_post", f"lost{number}", text="hi")["state"], "unknown")
-            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(len(self.sent), 2)
 
     def test_a_malformed_processing_reply_leaves_the_key_free(self):
         args = {"text": "hi", "media": ["v.mp4"], "media_sha256": [digest(MP4)]}
@@ -125,7 +129,13 @@ class X(Network):
         with mock.patch.object(server, "send", edit):
             result = self.post("x_post", text="hi", media=["v.mp4"], media_sha256=[digest(MP4)])
         self.assertEqual(result["state"], "published")
-        self.assertIn(MP4, self.sent[1][3])
+        self.assertIn(MP4, self.sent[2][3])
+
+    def test_another_users_token_uploads_nothing(self):
+        self.network([("users/me", reply({"data": {"id": "43"}}))] + X_ROUTES)
+        result = self.post("x_post", text="hi", media=["a.png"], media_sha256=[digest(PNG)])
+        self.assertEqual(result["state"], "not_started")
+        self.assertEqual([s[1] for s in self.sent], [x.ME])
 
     def test_bad_posts_send_nothing(self):
         self.network([])
@@ -207,6 +217,12 @@ class LinkedIn(Network):
         self.assertEqual(result["state"], "not_started")
         self.assertEqual(len(self.sent), 1)
 
+    def test_a_changed_author_setting_sends_nothing(self):
+        self.network([])
+        with mock.patch.dict(os.environ, {"LINKEDIN_AUTHOR": "urn:li:organization:6"}):
+            self.assertEqual(self.post("linkedin_post", text="hi")["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
     def test_an_unnamed_post_is_unknown(self):
         self.network([("/rest/posts", reply(None))])
         with self.assertRaises(server.Uncertain):
@@ -258,6 +274,17 @@ class Instagram(Network):
         with mock.patch.object(server, "send", edit):
             self.assertEqual(self.reel()["state"], "published")
         self.assertEqual(self.sent[1][3], MP4)
+
+    def test_a_changed_user_setting_sends_nothing(self):
+        self.network([])
+        with mock.patch.dict(os.environ, {"INSTAGRAM_USER_ID": "18"}):
+            self.assertEqual(self.reel()["state"], "not_started")
+        self.assertEqual(self.sent, [])
+
+    def test_the_shipped_policy_denies_all_three(self):
+        policy = (HERE / "chaperone.yaml").read_text()
+        for tool in ("x_post", "linkedin_post", "instagram_publish"):
+            self.assertIn(f"  {tool}:\n    mode: deny\n", policy)
 
     def test_images_are_not_built(self):
         self.network([])

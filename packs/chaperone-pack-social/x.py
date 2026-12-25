@@ -8,6 +8,7 @@ import time
 import urllib.parse
 
 POSTS = "https://api.x.com/2/tweets"
+ME = "https://api.x.com/2/users/me"
 UPLOAD = "https://api.x.com/2/media/upload"
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 MAX_IMAGE = 5 * 1024 * 1024
@@ -45,7 +46,7 @@ def upload(s, auth, file, size, sha256, mime):
 
 
 def tools(s):
-    fields = {"account": s.TEXT, "idempotency_key": s.TEXT, "text": s.TEXT,
+    fields = {"account": s.TEXT, "idempotency_key": s.TEXT, "user_id": s.TEXT, "text": s.TEXT,
               "media": s.TEXTS, "media_sha256": s.TEXTS, "reply_to": s.TEXT}
     optional = ("media", "media_sha256", "reply_to")
 
@@ -70,6 +71,9 @@ def tools(s):
                                       MAX_VIDEO if kind == "video/mp4" else MAX_IMAGE)
                      for name, sha256, kind in zip(names, hashes, kinds)]
             auth = s.bearer(args["account"], "X_ACCESS_TOKEN")
+            # The token decides where a post goes, so ask whose it is.
+            if s.field(s.step("GET", ME, auth, None), "data", "id") != args["user_id"]:
+                raise s.NotSent("the token is not for the approved user_id")
 
             def run():
                 body = {"text": args["text"]}
