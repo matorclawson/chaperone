@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import PurePosixPath
 import re
+import urllib.parse
 
 # Only this host: the app password goes to it.
 HOST = "https://bsky.social/xrpc/"
@@ -17,17 +18,32 @@ IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".we
 MAX_IMAGE = 2_000_000
 MAX_TEXT = 3000
 DID = re.compile(r"did:[a-z]+:[A-Za-z0-9._:-]{1,200}")
-LINK = re.compile(r"https?://[^\s<>\"]+")
+# A URL ends at a space, a bracket or a quote of any kind. One that holds such a
+# character has to be percent-encoded to be linked whole.
+LINK = re.compile(r"""https?://[^\s<>"`\[\]{}\u2018\u2019\u201c\u201d\u00ab\u00bb\u3000-\u303f\uff00-\uff65]+""")
+# Punctuation and emphasis marks that follow a URL in a sentence.
+AFTER = ".,;:!?'*~|\u2026\u2013\u2014"
+
+
+def linkable(uri):
+    """Whether the address names a host, as `https://` alone does not."""
+    try:
+        host = urllib.parse.urlsplit(uri).hostname or ""
+    except ValueError:
+        return False
+    return "." in host.strip(".") and host[0].isalnum()
 
 
 def facets(text):
     """A link annotation for each URL, so that it can be clicked. Offsets are bytes."""
     found = []
     for match in LINK.finditer(text):
-        uri = match.group().rstrip(".,;:!?'")
+        uri = match.group().rstrip(AFTER)
         # A closing bracket belongs to the sentence unless the URL opened it.
         while uri.endswith(")") and uri.count(")") > uri.count("("):
-            uri = uri[:-1].rstrip(".,;:!?'")
+            uri = uri[:-1].rstrip(AFTER)
+        if not linkable(uri):
+            continue
         start = len(text[:match.start()].encode())
         found.append({"index": {"byteStart": start, "byteEnd": start + len(uri.encode())},
                       "features": [{"$type": "app.bsky.richtext.facet#link", "uri": uri}]})

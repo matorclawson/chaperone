@@ -109,6 +109,21 @@ class Bluesky(Network):
         self.assertEqual(args["text"].encode()[span["byteStart"]:span["byteEnd"]],
                          b"https://example.com/a")
 
+    def test_only_the_address_is_linked(self):
+        url = "https://example.com/a_(b)?q=1"
+        for before, after in (("[", "]"), ("`", "`"), ("(", ")."), ("{", "}"), ("<", ">"),
+                              ('"', '",'), ("\u201c", "\u201d"), ("\u00ab", "\u00bb"),
+                              ("**", "**"), ("", "\u2026"), ("\uff08", "\uff09\u3002"),
+                              ("[the page](", ")")):
+            text = f"caf\u00e9 {before}{url}{after}"
+            (facet,) = bluesky.facets(text)
+            span = facet["index"]
+            self.assertEqual(facet["features"][0]["uri"], url, text)
+            self.assertEqual(text.encode()[span["byteStart"]:span["byteEnd"]], url.encode(), text)
+        for text in ("https://", "https://.", "see https://)", "`https://`", "https://[x]",
+                     "http://localhost", "https://..."):
+            self.assertEqual(bluesky.facets(text), [], text)
+
     def test_only_the_record_can_leave_a_key_unknown(self):
         args = {"text": "hi", "media": ["a.png"], "media_sha256": [digest(PNG)]}
         for part in ("createSession", "uploadBlob"):

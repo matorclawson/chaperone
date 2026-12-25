@@ -112,7 +112,8 @@ this JSON, such as a refusal by the gate. Calling again with the same key is
 safe in every case: it returns what the ledger holds, or runs the call if it
 never started. A new key for an `unknown` post can publish it twice.
 
-**Bluesky.** URLs in `text` are made clickable; mentions, hashtags, replies and
+**Bluesky.** URLs in `text` are made clickable, up to the first space, bracket
+or quote (percent-encode one that belongs to the address); mentions, hashtags, replies and
 video are not built. An image is uploaded as it is, **with any location or camera
 data in it**, so strip that first. The server enforces the 300-grapheme limit, and
 a post it rejects uses up its key.
