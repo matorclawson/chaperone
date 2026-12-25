@@ -22,8 +22,8 @@ claude mcp add recraft -- env CHAPERONE_MEDIA_ROOT=/abs/episode \
 ```
 
 The other names are `elevenlabs`, `rime`, `speechmatics` and `nanobanana`. The
-tools of a provider that was not named are listed but refuse for lack of a key,
-unless its key is already in the environment. Never put a key on that line.
+tools of a provider that was not named are listed but refuse: `launch.py` removes
+its key, even one already in the environment. Never put a key on that line.
 
 ## Call
 
