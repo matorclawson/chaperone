@@ -3,9 +3,8 @@
 A fail-closed boundary for agent tool calls: put it under an existing MCP
 server, skill or tool without rewriting it.
 
-**Status: Milestone 1 in review.** `wrap-mcp` puts the gate in front of a stdio
-MCP server. `mcp-to-cli`, `wrap-skill`, the Python and JS bindings and the web
-approval card are later milestones.
+**Status: early (`v0.0.1`).** What it does and what has not been shown are in
+[CHANGELOG.md](CHANGELOG.md).
 
 ```sh
 chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server

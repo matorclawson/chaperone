@@ -1,0 +1,38 @@
+# Changelog
+
+## v0.0.1 (2026-12-25)
+
+First tagged release, and an early one: build it from source. Nothing is
+published to a package registry.
+
+### The gate
+
+- `wrap-mcp` puts a policy gate in front of a stdio MCP server: allow, confirm
+  or deny per tool, repeat and rate caps, redaction and caps on results, and a
+  hash-chained receipt log.
+- `run` does the same for one command. `gate` decides calls for a program.
+- `call` and `mcp-to-cli` use an MCP server's tools as commands.
+- `wrap-skill` runs a skill's scripts through the gate.
+- Receipts v2 (`--receipts-v2`, proposed format) name each attempt and record
+  calls left unanswered as uncertain.
+- A `confirm` tool can be approved ahead of time with a statement signed by an
+  SSH key, for one call.
+
+### Bindings and packs
+
+- `pychaperone` and `chaperone.js`, with `harden`.
+- `@chaperone/cards` renders approval and result cards.
+- Packs for publishing to YouTube, X, LinkedIn, Instagram and Bluesky, for the
+  DuckTyper studios' media providers, and for importing Revolut fixtures. The
+  shipped social policy denies the X, LinkedIn, Instagram and Bluesky posts
+  until you turn them on.
+- The social and studio media packs each ship a `SKILL.md`.
+- An optional sink that copies receipts into Dostoevsky.
+
+### Not yet shown
+
+- In Claude Code and Codex, only `wrap-mcp` in front of a stand-in server has
+  been run. No skill has been loaded in an agent, and Agy has not been tried.
+- The connectors have run against a faked network only.
+- Signed approval has not been tried with two users on macOS.
+- The gate is not a sandbox. See "Limits" in `README.md`.
