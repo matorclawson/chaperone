@@ -28,7 +28,8 @@ published to a package registry.
 
 ### Not yet shown
 
-- Nothing has been run inside Claude Code, Codex or Agy.
+- In Claude Code and Codex, only `wrap-mcp` in front of a stand-in server has
+  been run. No skill has been loaded in an agent, and Agy has not been tried.
 - The connectors have run against a faked network only.
 - Signed approval has not been tried with two users on macOS.
 - The gate is not a sandbox. See "Limits" in `README.md`.
