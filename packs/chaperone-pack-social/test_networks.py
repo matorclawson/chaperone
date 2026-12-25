@@ -137,6 +137,14 @@ class X(Network):
         self.assertEqual(result["state"], "not_started")
         self.assertEqual([s[1] for s in self.sent], [x.ME])
 
+    def test_an_empty_user_id_never_matches_an_unreadable_identity(self):
+        for body in ({}, {"data": {}}, {"data": {"id": 42}}, None):
+            self.network([("users/me", reply(body))] + X_ROUTES)
+            for number, user in enumerate(("", "42")):
+                result = self.post("x_post", f"e{number}", text="hi", user_id=user)
+                self.assertEqual(result["state"], "not_started", (body, user))
+            self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
+
     def test_bad_posts_send_nothing(self):
         self.network([])
         for fields in (

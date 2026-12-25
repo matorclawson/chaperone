@@ -63,6 +63,9 @@ def tools(s):
             raise s.NotSent("a video goes alone")
         if not args["text"] and not names:
             raise s.NotSent("the post is empty")
+        # An unreadable identity reads as "", which must never match.
+        if not MEDIA_ID.fullmatch(args["user_id"]):
+            raise s.NotSent("user_id is not a user id")
         if "reply_to" in args and not MEDIA_ID.fullmatch(args["reply_to"]):
             raise s.NotSent("reply_to is not a post id")
 
