@@ -502,5 +502,19 @@ class Gated(Root):
         self.assertEqual(closed, {"state": "failed", "reason": "closed"})
 
 
+class Skill(unittest.TestCase):
+    def test_the_skill_is_one_every_agent_takes(self):
+        folder = Path(__file__).resolve().parent
+        text = (folder / "SKILL.md").read_text(encoding="utf-8")
+        name, description = text.split("---\n")[1].splitlines()
+        self.assertEqual(name, f"name: {folder.name}")
+        self.assertRegex(folder.name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+        key, value = description.split(": ", 1)
+        self.assertEqual(key, "description")
+        # Plain YAML: nothing that would start a mapping or a comment.
+        self.assertTrue(value[0].isalpha() and ": " not in value and " #" not in value)
+        self.assertLessEqual(len(value), 1024)
+
+
 if __name__ == "__main__":
     unittest.main()

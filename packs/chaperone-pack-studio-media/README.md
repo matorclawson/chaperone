@@ -50,6 +50,18 @@ openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
   python3 /absolute/path/to/launch.py rime
 ```
 
+## As an agent skill
+
+[SKILL.md](SKILL.md) tells Claude Code, Codex and Agy how to use this pack. Link
+the whole folder, under its own name, into the agent's skill folder:
+
+```sh
+ln -s /absolute/path/to/packs/chaperone-pack-studio-media ~/.claude/skills/chaperone-pack-studio-media
+```
+
+For Codex use `~/.agents/skills/`, for Agy `~/.gemini/config/skills/`. The skill
+has not been tried inside any of the three.
+
 ## What the gate does and does not do
 
 - The shipped policy lets all nine tools run unattended, at most 30 calls a

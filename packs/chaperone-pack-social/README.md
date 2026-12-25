@@ -204,6 +204,18 @@ This flow was run once with `youtube_upload`, a faked network and a throwaway
 key, with agent and Chaperone as the same user: the separation above has not
 been tested.
 
+## As an agent skill
+
+[SKILL.md](SKILL.md) tells Claude Code, Codex and Agy how to use this pack. Link
+the whole folder, under its own name, into the agent's skill folder:
+
+```sh
+ln -s /absolute/path/to/packs/chaperone-pack-social ~/.claude/skills/chaperone-pack-social
+```
+
+For Codex use `~/.agents/skills/`, for Agy `~/.gemini/config/skills/`. The skill
+has not been tried inside any of the three.
+
 ## Before live use
 
 - **The shipped policy denies `x_post`, `linkedin_post` and
