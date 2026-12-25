@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import socket
@@ -308,6 +309,26 @@ class Gated(Root):
         _, log, errors = self.gated("locked")
         self.assertEqual([r["outcome"] for r in log], ["authorized", "uncertain"])
         self.assertIn("could not remove", errors)
+
+
+class Skill(unittest.TestCase):
+    def test_the_skill_is_one_every_agent_takes(self):
+        folder = Path(__file__).resolve().parent
+        text = (folder / "SKILL.md").read_text(encoding="utf-8")
+        name, description = text.split("---\n")[1].splitlines()
+        self.assertEqual(name, f"name: {folder.name}")
+        self.assertRegex(folder.name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+        key, value = description.split(": ", 1)
+        self.assertEqual(key, "description")
+        # Plain YAML: nothing that would start a mapping or a comment.
+        self.assertTrue(value[0].isalpha() and ": " not in value and " #" not in value)
+        self.assertLessEqual(len(value), 1024)
+        tools = yaml_tools((folder / "chaperone.yaml").read_text(encoding="utf-8"))
+        self.assertEqual([tool for tool in tools if tool not in text], [])
+
+
+def yaml_tools(policy):
+    return re.findall(r"^  ([a-z0-9_]+):$", policy.split("\ntools:\n")[1], re.M)
 
 
 if __name__ == "__main__":
