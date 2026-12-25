@@ -242,6 +242,29 @@ fn truncated(body: &Json, failed: bool, max: usize, hosts: &[String]) -> Option<
     }
 }
 
+/// Where a tool result names the attempt its v2 receipts are filed under.
+pub const ATTEMPT_META: &str = "ac.zeo.chaperone/attempt_id";
+
+/// Sets [`ATTEMPT_META`] to `attempt`, which is empty for a v1 log. A value the
+/// server put there is removed either way. It is added after the output
+/// ceiling, being Chaperone's words and not the tool's.
+fn name_attempt(body: &mut Json, attempt: &str) {
+    let Json::Object(result) = body else {
+        return;
+    };
+    let mut meta = match result.remove("_meta") {
+        Some(Json::Object(meta)) => meta,
+        _ => Default::default(),
+    };
+    meta.remove(ATTEMPT_META);
+    if !attempt.is_empty() {
+        meta.insert(ATTEMPT_META.into(), Json::str(attempt));
+    }
+    if !meta.is_empty() {
+        result.insert("_meta".into(), Json::Object(meta));
+    }
+}
+
 impl<A: Approver> Gate<A> {
     pub fn new(policy: Policy, receipts: ReceiptWriter, approver: A) -> Self {
         Self {
@@ -691,6 +714,9 @@ impl<A: Approver> Gate<A> {
                     Some(result) => (field, body) = ("result", result),
                     None => over_ceiling = true,
                 }
+            }
+            if field == "result" {
+                name_attempt(&mut body, &call.attempt);
             }
             let output = body.encode();
             let took = call.started.elapsed();
