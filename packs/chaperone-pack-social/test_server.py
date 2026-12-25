@@ -135,6 +135,24 @@ class Upload(Root):
             self.upload()
         self.assertEqual(self.close()[0]["state"], "unknown")
 
+    def test_the_two_languages_are_set_only_as_given(self):
+        for number, (given, sent) in enumerate((
+            ({"language": "en"}, {"defaultLanguage": "en"}),
+            ({"audio_language": "fr"}, {"defaultAudioLanguage": "fr"}),
+        )):
+            self.network()
+            fake, bodies = server.send, []
+
+            def keep(method, url, headers, body):
+                if method == "POST" and url != server.TOKEN:
+                    bodies.append(json.loads(body)["snippet"])
+                return fake(method, url, headers, body)
+
+            with mock.patch.object(server, "send", keep):
+                self.upload(idempotency_key=f"lang{number}", **given)
+            languages = {k: v for k, v in bodies[0].items() if k.endswith("Language")}
+            self.assertEqual(languages, sent)
+
     def test_a_refusal_is_final(self):
         self.network(put=http(403))
         self.assertEqual(self.upload(), {"state": "failed", "reason": "http_403"})
@@ -168,8 +186,11 @@ class Upload(Root):
         self.assertEqual(self.sent, [])
 
 
+THUMBNAIL_SET = b'{"kind":"youtube#thumbnailSetResponse","items":[{}]}'
+
+
 class Assets(Root):
-    def network(self, answer=({}, b'{"id":"caption-id-1"}')):
+    def network(self, answer=None):
         self.sent = []
 
         def send(method, url, headers, body):
@@ -178,7 +199,8 @@ class Assets(Root):
             self.sent.append((url, headers, body))
             if isinstance(answer, Exception):
                 raise answer
-            return answer
+            thumbnail = url.startswith(server.THUMBNAILS)
+            return answer or ({}, THUMBNAIL_SET if thumbnail else b'{"id":"caption-id-1"}')
 
         patch = mock.patch.object(server, "send", send)
         patch.start()
@@ -220,6 +242,15 @@ class Assets(Root):
             self.assertEqual(server.call("youtube_caption", args)[0]["state"], "unknown")
             self.assertEqual(len(self.sent), 1)
 
+    def test_a_reply_that_does_not_confirm_is_unknown(self):
+        for number, body in enumerate((b"null", b"{}", b'{"items":[{}]}',
+                                       b'{"kind":"youtube#thumbnailSetResponse","items":[]}')):
+            args = dict(self.thumbnail, idempotency_key=f"bad{number}")
+            self.network(({}, body))
+            with self.assertRaises(server.Uncertain):
+                server.call("youtube_thumbnail", args)
+            self.assertEqual(server.call("youtube_thumbnail", args)[0]["state"], "unknown")
+
     def test_other_files_and_ids_send_nothing(self):
         self.network()
         (self.root / "media/big.png").write_bytes(b"x" * (server.MAX_THUMBNAIL + 1))
@@ -245,7 +276,7 @@ class Changes(Root):
                    "uploadStatus": "processed"},
     }
 
-    def network(self, now=None, answer=({}, b'{"id":"item-id-0001"}')):
+    def network(self, now=None, answer=None):
         self.sent = []
         found = json.dumps({"items": [now or self.NOW]}).encode()
 
@@ -257,7 +288,8 @@ class Changes(Root):
                 return {}, found
             if isinstance(answer, Exception):
                 raise answer
-            return answer
+            made = self.VIDEO_ID if method == "PUT" else "item-id-0001"
+            return answer or ({}, json.dumps({"id": made}).encode())
 
         patch = mock.patch.object(server, "send", send)
         patch.start()
@@ -284,6 +316,13 @@ class Changes(Root):
         self.assertEqual(json.loads(body)["snippet"], {
             "title": "New", "categoryId": "27", "description": "Keep", "tags": ["a"],
             "defaultAudioLanguage": "en-GB"})
+
+    def test_an_update_naming_another_video_is_unknown(self):
+        for number, body in enumerate((b"null", b"{}", b'{"id":"another-video"}')):
+            self.network(answer=({}, body))
+            with self.assertRaises(server.Uncertain):
+                self.change(f"bad{number}", privacy="public")
+            self.assertEqual(self.change(f"bad{number}", privacy="public")["state"], "unknown")
 
     def test_an_audio_language_is_never_left_to_reset(self):
         sparse = {"snippet": {"title": "Old", "categoryId": "27"}, "status": {}}

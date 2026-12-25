@@ -170,8 +170,10 @@ def upload(token, args, file, size):
     if "tags" in args:
         snippet["tags"] = args["tags"]
     if "language" in args:
-        # Set both, so that a later update has an audio language to keep.
-        snippet["defaultLanguage"] = snippet["defaultAudioLanguage"] = args["language"]
+        snippet["defaultLanguage"] = args["language"]
+    # The spoken language, which need not be that of the title and description.
+    if "audio_language" in args:
+        snippet["defaultAudioLanguage"] = args["audio_language"]
     body = json.dumps({"snippet": snippet, "status": {
         "privacyStatus": args["privacy"], "selfDeclaredMadeForKids": args["made_for_kids"],
     }}).encode()
@@ -217,8 +219,9 @@ UPLOAD_FIELDS = {
     "privacy": {"type": "string", "enum": ["private", "unlisted", "public"]},
     "made_for_kids": {"type": "boolean"},
     "tags": {"type": "array", "items": TEXT}, "category_id": TEXT, "language": TEXT,
+    "audio_language": TEXT,
 }
-OPTIONAL = ("tags", "category_id", "language")
+OPTIONAL = ("tags", "category_id", "language", "audio_language")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
 LANGUAGE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 THUMBNAIL_FIELDS = {name: TEXT for name in
@@ -260,6 +263,8 @@ def check(args):
         raise NotSent("tags must be text")
     if args["privacy"] not in UPLOAD_FIELDS["privacy"]["enum"]:
         raise NotSent("unknown privacy")
+    if "audio_language" in args and not LANGUAGE.fullmatch(args["audio_language"]):
+        raise NotSent("audio_language is not a language tag")
     if not 0 < len(args["title"]) <= 100 or len(args["description"].encode()) > 5000:
         raise NotSent("the title or description is empty or too long")
 
@@ -368,7 +373,11 @@ def youtube_thumbnail(args):
         url = f"{THUMBNAILS}?{urllib.parse.urlencode({'videoId': video, 'uploadType': 'media'})}"
 
         def run():
-            post_small(url, token, kind, image)
+            answer = post_small(url, token, kind, image)
+            if not (isinstance(answer, dict)
+                    and answer.get("kind") == "youtube#thumbnailSetResponse"
+                    and isinstance(answer.get("items"), list) and answer["items"]):
+                raise Uncertain("the answer does not confirm the thumbnail")
             return published(video, video)
 
         return run
@@ -483,9 +492,11 @@ def youtube_update(args):
             # Read just before writing: YouTube offers no conditional write, so
             # an edit made between the two is lost.
             parts = merged(*current(token, video), args)
-            post_small(f"{VIDEOS}?part={','.join(parts)}", token,
-                       "application/json; charset=UTF-8",
-                       json.dumps({"id": video, **parts}).encode(), "PUT")
+            answer = post_small(f"{VIDEOS}?part={','.join(parts)}", token,
+                                "application/json; charset=UTF-8",
+                                json.dumps({"id": video, **parts}).encode(), "PUT")
+            if not isinstance(answer, dict) or answer.get("id") != video:
+                raise Uncertain("the answer does not name the video")
             return published(video, video)
 
         return run

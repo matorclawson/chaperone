@@ -28,7 +28,7 @@ An MCP server over stdio, run as
 
 | Tool | Fields, besides `account` and `idempotency_key` |
 | --- | --- |
-| `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? |
+| `youtube_upload` | `video`, `video_sha256`, `title`, `description` (chapters included), `privacy`, `made_for_kids`, `tags`?, `category_id`?, `language`? (of the title and description), `audio_language`? (spoken) |
 | `youtube_update` | `video_id`, at least one of `title`, `description`, `privacy`, `tags`; `audio_language`? |
 | `youtube_thumbnail` | `video_id`, `image` (png or jpeg, 2 MiB at most), `image_sha256` |
 | `youtube_caption` | `video_id`, `captions_file` (4 MiB at most), `captions_sha256`, `language`, `name` (one call, and key, for each track) |
@@ -53,8 +53,7 @@ since YouTube clears or resets what an update leaves out. YouTube documents no
 conditional write, so **an edit made elsewhere between that read and the write
 is overwritten**. For that reason the shipped policy denies it; to accept the
 risk, set it to `confirm`. A change of text needs the video's audio language,
-read from the video or given as `audio_language`, or YouTube would set `en-US`;
-`youtube_upload` sets it from `language`. Making a video public or
+read from the video or given as `audio_language`, or YouTube would set `en-US`. Making a video public or
 unlisted drops its scheduled time. The refresh token needs the
 `youtube.force-ssl` scope for everything but uploading.
 
