@@ -460,7 +460,7 @@ def respond(message):
         reply["result"] = {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "chaperone-pack-studio-media", "version": "0.0.1"},
+            "serverInfo": {"name": "chaperone-pack-studio-media", "version": "0.0.2"},
         }
     elif method == "ping":
         reply["result"] = {}

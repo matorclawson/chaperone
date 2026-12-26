@@ -3,7 +3,7 @@
 A fail-closed boundary for agent tool calls: put it under an existing MCP
 server, skill or tool without rewriting it.
 
-**Status: early (`v0.0.1`).** What it does and what has not been shown are in
+**Status: early (`v0.0.2`).** What it does and what has not been shown are in
 [CHANGELOG.md](CHANGELOG.md).
 
 ```sh
@@ -123,7 +123,11 @@ own question for every tool of that server and leaves the decision to the
 policy, so set it only on a server entry that goes through `wrap-mcp`.
 
 The `mcp add` commands above were read from each tool's `--help` and not run.
-Agy was not tried, and no skill was loaded in any agent to check the folders.
+No tool call was tried in Agy. For the skills the packs ship, the same day: with
+their folders in a project's own skill folder, Claude Code 2.1.358 and Codex
+0.167.1 listed them from a link, and Agy 1.6.4 from a copy but not a link. No
+pack tool was called through a skill, and the folders under `HOME` were not
+tried.
 
 ## Secrets from OpenPassword
 
