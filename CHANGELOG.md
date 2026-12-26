@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.0.2 (2026-12-26)
+
+Documentation and version numbers only: the gate, bindings and packs behave as
+in v0.0.1. Still built from source.
+
+- The README records what ran in Claude Code and Codex: `wrap-mcp` in front of a
+  stand-in server, and the approval setting `codex exec` needed.
+- Claude Code and Codex listed the packs' skills from a linked folder, and Agy
+  from a copied one. The pack READMEs tell Agy users to copy it.
+
+### Not yet shown
+
+- No pack tool has been called through its skill, and Agy has made no tool call.
+- The connectors have run against a faked network only.
+- Signed approval has not been tried with two users on macOS.
+- The gate is not a sandbox. See "Limits" in `README.md`.
+
 ## v0.0.1 (2026-12-25)
 
 First tagged release, and an early one: build it from source. Nothing is

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pychaperone"
-version = "0.0.1"
+version = "0.0.2"
 description = "Python wrapper for the chaperone binary"
 requires-python = ">=3.9"
 license = "MIT"
