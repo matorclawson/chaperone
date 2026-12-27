@@ -15,7 +15,7 @@ and no amount.
 | `recraft_vectorize`, `recraft_remove_background` | call: 10 API units | `credits`, the units charged |
 | `recraft_balance` | not listed as priced | `credits`, **the balance left** |
 | `elevenlabs_tts` | characters; a `character-cost` response header | nothing: headers are dropped |
-| `elevenlabs_sound` | no cost header is documented | nothing |
+| `elevenlabs_sound` | length of the audio; an optional `character-cost` response header | nothing: headers are dropped |
 | `nanobanana_image` | tokens; the response has `usage` | nothing |
 | `rime_tts`, `speechmatics_align` | not checked | nothing |
 
@@ -32,17 +32,21 @@ Recraft states $1 = 1,000 API units, so a unit is 1,000 microdollars.
 
 ## What openpassword#190 would do with this pack
 
-Its table is keyed by the host of a connected service (`mcp.recraft.ai`) and
-that server's tool names (`vectorize_image`, `remove_background`). No tool of
-this pack matches, and this pack is a local stdio server. So by its rules each
-call would have no price: it would ask the owner and count as unknown.
+Nothing, as the pack runs today: it is a local stdio server that sends provider
+requests itself, so its calls never enter #190's pricing or approval. #190's
+table is keyed by the host of a connected service (`mcp.recraft.ai`) and that
+server's tool names (`vectorize_image`, `remove_background`). If these tools
+were routed through a connected service, no name would match a rule, so by
+#190's rules each call would have no price: it would ask the owner and count as
+unknown.
 
 ## Proposed
 
 1. **In results**, one field with its unit, only where the provider says it:
    `"cost": {"unit": "recraft_api_unit", "amount": 10, "basis": "reported"}`.
-   For ElevenLabs speech the unit would be its `character-cost`, for Gemini the
-   token counts. Where nothing is said, leave `cost` out: unknown, never zero.
+   For ElevenLabs the unit would be its `character-cost`, for Gemini the token
+   counts. Where nothing is said, a missing header included, leave `cost` out:
+   unknown, never zero.
 2. **Rename the balance** in the result of `recraft_balance` to
    `balance_units`. The saved file can keep `{"credits": n}`.
 3. **For asking before sending**, a budget needs a ceiling before the call. The
