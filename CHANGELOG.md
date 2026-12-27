@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.0.3 (2026-12-27)
+
+Still built from source.
+
+- `chaperone upgrade --check` says whether a newer release is tagged, and changes
+  nothing. It reads GitHub's releases through `/usr/bin/curl`; no other command
+  uses the network.
+- Studio media results report what a call used as
+  `cost: {unit, amount, basis}`, where the provider says: Recraft images,
+  ElevenLabs speech and sound, and Gemini images. Without `cost` it is unknown.
+  Amounts are the provider's units, not money. See the pack's `COSTS.md`.
+- **Changed result names** in the studio media pack: Recraft image results no
+  longer have `credits` (see `cost`), and `recraft_balance` returns
+  `balance_units`. The file it saves is unchanged.
+- `recraft_balance` refuses a balance that is not a finite number.
+
+### Not yet shown
+
+- The cost fields and header come from the providers' documentation; no live
+  call has been made. The connectors have run against a faked network only.
+- `upgrade --check` has not been run on Linux, or against a newer release than
+  its own.
+- No pack tool has been called through its skill, and Agy has made no tool call.
+- Signed approval has not been tried with two users on macOS.
+- The gate is not a sandbox. See "Limits" in `README.md`.
+
 ## v0.0.2 (2026-12-26)
 
 Documentation and version numbers only: the gate, bindings and packs behave as
