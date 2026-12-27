@@ -49,6 +49,8 @@ class Uncertain(Exception):
 
 # Set once a provider has accepted a request of the current call.
 ACCEPTED = False
+# The `character-cost` header of the current call's last answer, if it had one.
+CHARACTERS = None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -66,13 +68,14 @@ def never_sent(reason):
 
 def send(method, url, headers=None, body=None):
     """One request. Returns the response body."""
-    global ACCEPTED
+    global ACCEPTED, CHARACTERS
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     host = urllib.parse.urlsplit(url).hostname
     try:
         with OPENER.open(request, timeout=TIMEOUT) as response:
             # A body that ends with the connection cannot be told from a cut one,
             # and a short Content-Length body is returned without an error.
+            CHARACTERS = response.headers.get("character-cost")
             framed = response.chunked or response.length is not None
             data = response.read(MAX_RESPONSE + 1)
             complete = framed and (response.chunked or not response.length)
@@ -202,6 +205,30 @@ def bearer(provider):
     return {"Authorization": f"Bearer {key(provider)}"}
 
 
+def number(value):
+    """A number that can be passed on. NaN and infinity fail the comparison, and
+    so does a huge integer, without being converted to a float."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and -1e15 <= value <= 1e15)
+
+
+def cost(unit, amount, **parts):
+    """What the provider says a call used. Nothing said is left out, never zero."""
+    def counted(value):
+        return number(value) and value >= 0
+
+    if not counted(amount):
+        return {}
+    said = {name: value for name, value in parts.items() if counted(value)}
+    return {"cost": dict(unit=unit, amount=amount, basis="reported", **said)}
+
+
+def characters():
+    said = CHARACTERS if isinstance(CHARACTERS, str) else ""
+    return cost("elevenlabs_character_cost",
+                int(said) if re.fullmatch(r"[0-9]{1,12}", said) else None)
+
+
 def elevenlabs_tts(args):
     voice = args["voice_id"]
     if not re.fullmatch(r"[A-Za-z0-9]+", voice):
@@ -212,7 +239,8 @@ def elevenlabs_tts(args):
                                   "style": 0.0, "use_speaker_boost": True}}
     payload.update({name: args[name] for name in ("previous_text", "next_text") if name in args})
     headers = {"xi-api-key": key("elevenlabs"), "Accept": "audio/mpeg"}
-    return post_json(f"{ELEVENLABS}/text-to-speech/{voice}", headers, payload), {}
+    audio = post_json(f"{ELEVENLABS}/text-to-speech/{voice}", headers, payload)
+    return audio, characters()
 
 
 def elevenlabs_sound(args):
@@ -224,7 +252,8 @@ def elevenlabs_sound(args):
     if "output_format" in args:
         # A query parameter; in the body it is ignored.
         url += "?" + urllib.parse.urlencode({"output_format": args["output_format"]})
-    return post_json(url, {"xi-api-key": key("elevenlabs")}, payload), {}
+    audio = post_json(url, {"xi-api-key": key("elevenlabs")}, payload)
+    return audio, characters()
 
 
 def rime_tts(args):
@@ -282,7 +311,8 @@ def recraft(endpoint, fields, field, args):
     source, image = read_input(args["image"], (".png", ".jpg", ".jpeg", ".webp"))
     headers, body = multipart(dict(fields, response_format="url"), field, source.name, image)
     answer = parsed(send("POST", f"{RECRAFT}/{endpoint}", dict(headers, **bearer("recraft")), body))
-    extra = {"input_sha256": digest(image), "credits": answer.get("credits")}
+    # Here `credits` is the API units this request was charged.
+    extra = dict(cost("recraft_api_unit", answer.get("credits")), input_sha256=digest(image))
     return send("GET", recraft_url(answer)), extra
 
 
@@ -307,10 +337,11 @@ def recraft_remove_background(args):
 
 def recraft_balance(args):
     credits = parsed(send("GET", RECRAFT_USER, bearer("recraft"))).get("credits")
-    if not isinstance(credits, (int, float)):
+    if not number(credits):
         raise Refused("Recraft did not say the balance")
     # Only the number: the account record also names its owner.
-    return json.dumps({"credits": credits}).encode(), {"credits": credits}
+    # A balance, not a cost, so the result does not call it `credits`.
+    return json.dumps({"credits": credits}).encode(), {"balance_units": credits}
 
 
 def generated(answer):
@@ -347,6 +378,13 @@ def nanobanana_image(args):
     found = generated(answer)
     if not found:
         raise Refused("Gemini returned no image")
+    usage = answer.get("usage")
+    if isinstance(usage, dict):
+        # No key may end in `tokens`: Chaperone redacts its number as a secret.
+        extra.update(cost("gemini_token", usage.get("total_tokens"),
+                          input=usage.get("total_input_tokens"),
+                          output=usage.get("total_output_tokens"),
+                          thought=usage.get("total_thought_tokens")))
     return base64.b64decode(found[0]), dict(extra, mime_type=found[1])
 
 
@@ -404,8 +442,8 @@ def check(args, required, optional):
 
 
 def call(name, args):
-    global ACCEPTED
-    ACCEPTED = False
+    global ACCEPTED, CHARACTERS
+    ACCEPTED, CHARACTERS = False, None
     try:
         return produce(name, args)
     except Uncertain:

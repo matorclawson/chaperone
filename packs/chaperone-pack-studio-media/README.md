@@ -13,7 +13,7 @@ An MCP server for the media providers of the DuckTyper studios, to run behind
 | `recraft_vectorize` | `image` |
 | `recraft_remove_background` | `image` |
 | `nanobanana_image` | `prompt`, `image`?, `model`?, `aspect_ratio`?, `image_size`? (writes jpeg) |
-| `recraft_balance` | none; writes `{"credits": n}` |
+| `recraft_balance` | none; writes `{"credits": n}`, the balance, and returns it as `balance_units` |
 
 `out`, `audio` and `image` are paths relative to `CHAPERONE_MEDIA_ROOT`, with
 no links (symbolic or hard), hidden names or `..`. An output must not exist yet.
@@ -22,6 +22,12 @@ those holding it: a folder moved out while a call has it open takes that call's
 files with it. The result is the output's size and SHA-256, with the
 input's SHA-256 where there is one; `speechmatics_align` writes the json-v2
 transcript to `out`.
+
+## Cost
+
+Where the provider says what a call used, the result has
+`"cost": {"unit": ..., "amount": ..., "basis": "reported"}`. No `cost` means
+unknown, not free. See [COSTS.md](COSTS.md).
 
 ## Run it
 

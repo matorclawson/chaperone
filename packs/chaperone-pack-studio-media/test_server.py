@@ -123,6 +123,32 @@ class Media(Root):
         self.assertEqual(len(self.sent), 1)
         self.assertFalse((self.root / "a.svg").exists())
 
+    def test_cost_is_what_the_provider_says_and_otherwise_absent(self):
+        (self.root / "a.png").write_bytes(b"png")
+
+        def vectorize(number, credits):
+            answer = {"image": {"url": "https://img.recraft.ai/x"}}
+            if credits is not None:
+                answer["credits"] = credits
+            self.providers(json.dumps(answer).encode(), b"<svg/>")
+            return self.tool("recraft_vectorize", image="a.png", out=f"{number}.svg")[1]
+
+        result = vectorize(0, 10)
+        self.assertEqual(result["cost"],
+                         {"unit": "recraft_api_unit", "amount": 10, "basis": "reported"})
+        self.assertNotIn("credits", result)
+        for number, said in enumerate((None, "10", True, -1, float("nan"), float("inf"), 10**400), 1):
+            self.assertNotIn("cost", vectorize(number, said), said)
+
+    def test_a_balance_must_be_a_number_that_can_be_passed_on(self):
+        for index, said in enumerate(("false", "1e309", "NaN", "1" + "0" * 400, '"41"', "null")):
+            self.providers(f'{{"credits": {said}}}'.encode())
+            out = f"bad{index}.json"
+            self.assertTrue(self.tool("recraft_balance", out=out)[0], said)
+            self.assertFalse((self.root / out).exists(), said)
+        self.providers(b'{"credits": 0}')
+        self.assertEqual(self.tool("recraft_balance", out="none.json")[1]["balance_units"], 0)
+
     def test_speech_model_and_context(self):
         self.providers(b"a", b"b")
         self.tool("elevenlabs_tts", voice_id="v", text="hi", out="1.mp3")
@@ -135,6 +161,7 @@ class Media(Root):
 
     def test_gemini_image_is_decoded(self):
         self.providers(json.dumps({
+            "usage": {"total_tokens": 79, "total_input_tokens": 7, "total_output_tokens": 23},
             "steps": [
                 {"type": "user_input", "content": [
                     {"type": "image", "mime_type": "image/png", "data": "ZWNobw=="}]},
@@ -145,6 +172,8 @@ class Media(Root):
         self.assertFalse(failed)
         self.assertEqual((self.root / "d.jpeg").read_bytes(), b"jpg")
         self.assertEqual(result["mime_type"], "image/jpeg")
+        self.assertEqual(result["cost"], {"unit": "gemini_token", "amount": 79,
+                                          "basis": "reported", "input": 7, "output": 23})
         method, url, headers, body = self.sent[0]
         self.assertEqual(url, server.GEMINI)
         self.assertIs(json.loads(body)["store"], False)
@@ -161,7 +190,9 @@ class Media(Root):
         self.assertNotIn("output_format", json.loads(self.sent[0][3]))
         self.assertEqual(json.loads(self.sent[0][3])["prompt_influence"], 0.4)
         failed, result = self.tool("recraft_balance", out="credits.json")
-        self.assertEqual((failed, result["credits"]), (False, 41))
+        self.assertEqual((failed, result["balance_units"]), (False, 41))
+        self.assertNotIn("credits", result)
+        self.assertNotIn("cost", result)
         self.assertEqual((self.root / "credits.json").read_bytes(), b'{"credits": 41}')
 
     def test_paths_that_are_refused_send_nothing(self):
@@ -270,6 +301,16 @@ class Media(Root):
             with self.assertRaises(server.Refused):
                 self.answered("GET", cut)
 
+    def test_the_character_cost_header_becomes_the_cost(self):
+        answer = (b"HTTP/1.1 200 OK\r\nConnection: close\r\ncharacter-cost: 42\r\n"
+                  b"Content-Length: 5\r\n\r\naudio")
+        self.answered("POST", answer)
+        self.assertEqual(server.characters()["cost"], {
+            "unit": "elevenlabs_character_cost", "amount": 42, "basis": "reported"})
+        for said in (None, "", "4.5", "-1", "many"):
+            with mock.patch.object(server, "CHARACTERS", said):
+                self.assertEqual(server.characters(), {}, said)
+
     def test_a_folder_swapped_for_a_link_is_not_followed(self):
         outside = self.root.parent / "outside"
         outside.mkdir()
@@ -353,6 +394,14 @@ class Gated(Root):
         self.assertEqual(json.loads(ran.stdout)["bytes"], 5)
         outcomes = [json.loads(line)["outcome"] for line in receipts.read_text().splitlines()]
         self.assertEqual(outcomes, ["authorized", "completed"])
+
+    def test_chaperone_redacts_no_part_of_a_cost(self):
+        result = json.dumps(dict(
+            server.cost("gemini_token", 79, input=7, output=23, thought=49),
+            balance_units=1000))
+        ran = subprocess.run([os.environ["CHAPERONE_BIN"], "scrub"], input=result,
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(ran.stdout, result)
 
     def test_a_failed_cleanup_leaves_the_outcome_uncertain(self):
         _, log, errors = self.gated("locked")

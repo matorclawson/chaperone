@@ -30,6 +30,8 @@ its key, even one already in the environment. Never put a key on that line.
 - Every call takes `out`, a new file under the media root. Inputs are paths under
   that root too: copy a file there first.
 - The result gives the size and SHA-256. Read the file at `out`.
+- `cost`, where present, is what the provider says the call used, in `unit`.
+  Without it the cost is unknown, not zero.
 - **These calls spend provider credits.** The shipped policy runs them without
   asking, within per-minute caps and with no limit on total spend.
 - If the server ends without answering, or a receipt says `uncertain`, the work
