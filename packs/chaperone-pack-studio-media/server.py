@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import http.client
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -206,11 +205,17 @@ def bearer(provider):
     return {"Authorization": f"Bearer {key(provider)}"}
 
 
+def number(value):
+    """A number that can be passed on. NaN and infinity fail the comparison, and
+    so does a huge integer, without being converted to a float."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and -1e15 <= value <= 1e15)
+
+
 def cost(unit, amount, **parts):
     """What the provider says a call used. Nothing said is left out, never zero."""
     def counted(value):
-        return (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and math.isfinite(value) and value >= 0)
+        return number(value) and value >= 0
 
     if not counted(amount):
         return {}
@@ -332,7 +337,7 @@ def recraft_remove_background(args):
 
 def recraft_balance(args):
     credits = parsed(send("GET", RECRAFT_USER, bearer("recraft"))).get("credits")
-    if not isinstance(credits, (int, float)):
+    if not number(credits):
         raise Refused("Recraft did not say the balance")
     # Only the number: the account record also names its owner.
     # A balance, not a cost, so the result does not call it `credits`.

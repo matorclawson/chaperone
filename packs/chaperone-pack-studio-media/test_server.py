@@ -137,8 +137,17 @@ class Media(Root):
         self.assertEqual(result["cost"],
                          {"unit": "recraft_api_unit", "amount": 10, "basis": "reported"})
         self.assertNotIn("credits", result)
-        for number, said in enumerate((None, "10", True, -1, float("nan")), 1):
+        for number, said in enumerate((None, "10", True, -1, float("nan"), float("inf"), 10**400), 1):
             self.assertNotIn("cost", vectorize(number, said), said)
+
+    def test_a_balance_must_be_a_number_that_can_be_passed_on(self):
+        for index, said in enumerate(("false", "1e309", "NaN", "1" + "0" * 400, '"41"', "null")):
+            self.providers(f'{{"credits": {said}}}'.encode())
+            out = f"bad{index}.json"
+            self.assertTrue(self.tool("recraft_balance", out=out)[0], said)
+            self.assertFalse((self.root / out).exists(), said)
+        self.providers(b'{"credits": 0}')
+        self.assertEqual(self.tool("recraft_balance", out="none.json")[1]["balance_units"], 0)
 
     def test_speech_model_and_context(self):
         self.providers(b"a", b"b")
