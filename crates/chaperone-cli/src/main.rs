@@ -3,6 +3,7 @@ mod mcp;
 mod queue;
 mod run;
 mod skill;
+mod upgrade;
 mod wrap;
 
 use std::io::{Read, Write};
@@ -28,6 +29,7 @@ const USAGE: &str = "usage:
   chaperone policy check <chaperone.yaml>
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
+  chaperone upgrade --check
   chaperone --version";
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
@@ -50,6 +52,7 @@ fn scrub_stdin(max: usize) -> Result<(), String> {
 fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
     match args {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
+        ["upgrade", "--check"] => return upgrade::check(),
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["run", rest @ ..] => return run::run(rest, USAGE),
         ["wrap-skill", rest @ ..] => skill::wrap(rest, USAGE)?,

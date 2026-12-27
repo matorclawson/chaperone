@@ -225,6 +225,18 @@ sign. Know these:
 - What is signed is the arguments. A file they name can change afterwards unless
   the arguments hold its hash and the tool checks it.
 
+## Is there a newer release?
+
+```sh
+chaperone upgrade --check
+```
+
+It asks GitHub for the tagged releases through `/usr/bin/curl`, prints what it
+found and changes nothing. Exit status 0 means nothing newer is tagged, 1 that
+something is, and 2 that it could not tell. Tags with a suffix, such as
+`-rc.1`, are not counted. This is the only command in which Chaperone itself
+uses the network.
+
 ## Limits
 
 - Policy files use a small YAML subset; anything else is rejected.
