@@ -47,7 +47,25 @@ if it is not there, from the macOS Keychain item `ducktyper.<variable>`:
 `ELEVENLABS_API_KEY`, `RIME_API_KEY`, `SPEECHMATICS_API_KEY`,
 `RECRAFT_API_KEY`, and `GEMINI_API_KEY` for `nanobanana`.
 
-With OpenPassword, start Chaperone through it, after its owner approves:
+The server holds each raw key and sends it to the provider. It is not yet wired
+to send its requests through OpenPassword under a revocable grant. At commit
+`506e16d` OpenPassword has:
+
+- `stored_secret.call`, which relays a request to one HTTPS origin its owner
+  names and adds the key there. It could serve a provider with no operations of
+  its own, such as ElevenLabs, Rime, Speechmatics or Recraft.
+- `gemini.image.generate` and `gemini.image.edit`. This pack does not call them.
+- `openpassword host proxy`, for model routes only, so pointing this pack's
+  addresses at it would not work.
+
+The relay is not a change of address: a call names the method, path, headers and
+body, and the answer's body comes back as base64. A `GET` runs at once; every
+other method waits for the owner to approve that exact request. A grant bound to
+an enrolled computer sends at most 64 KiB a call.
+
+`openpassword secret exec` keeps a key out of files and asks its owner first,
+but it hands the raw key to the process, and revoking the approval afterwards
+does not take the key back. To start Chaperone that way:
 
 ```sh
 openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \

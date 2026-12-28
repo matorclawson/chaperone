@@ -29,6 +29,18 @@ The other networks take a ready access token, and this pack does not renew it:
 | Bluesky | `BLUESKY_APP_PASSWORD`, an app password, never the account one | `BLUESKY_IDENTIFIER`, the handle. The account must be on `bsky.social` | until revoked |
 | Instagram | `INSTAGRAM_ACCESS_TOKEN` (Facebook Login; the Instagram Login kind cannot upload a file) | `INSTAGRAM_USER_ID` | chosen when the token is configured |
 
+The server holds these raw tokens and sends them to the networks. It is not yet
+wired to send its requests through OpenPassword under a revocable grant. At
+commit `506e16d` OpenPassword has named operations for YouTube, LinkedIn,
+Instagram, X and Bluesky, which are not the same as this pack's tools, and
+`stored_secret.call`, which relays a request to one HTTPS origin its owner names
+and adds a stored key there. This pack calls neither.
+The relay is not a change of address: a call names the method, path, headers and
+body, and the answer's body comes back as base64. A `GET` runs at once; every
+other method waits for the owner to approve that exact request. A grant bound to
+an enrolled computer sends at most 64 KiB a call.
+`openpassword secret exec` also hands the raw value to the process.
+
 ## Call
 
 An MCP server over stdio, run as
