@@ -47,15 +47,21 @@ if it is not there, from the macOS Keychain item `ducktyper.<variable>`:
 `ELEVENLABS_API_KEY`, `RIME_API_KEY`, `SPEECHMATICS_API_KEY`,
 `RECRAFT_API_KEY`, and `GEMINI_API_KEY` for `nanobanana`.
 
-The server holds each raw key and sends it to the provider. It cannot yet send
-its requests through OpenPassword under a revocable grant:
+The server holds each raw key and sends it to the provider. It is not yet wired
+to send its requests through OpenPassword under a revocable grant. At commit
+`506e16d` OpenPassword has:
 
-- OpenPassword offers named operations, not a proxy for a provider's own API.
-  `openpassword host proxy` serves model calls only, so pointing this pack's
+- `stored_secret.call`, which relays a request to one HTTPS origin its owner
+  names and adds the key there. It could serve a provider with no operations of
+  its own, such as ElevenLabs, Rime, Speechmatics or Recraft.
+- `gemini.image.generate` and `gemini.image.edit`. This pack does not call them.
+- `openpassword host proxy`, for model routes only, so pointing this pack's
   addresses at it would not work.
-- At commit `506e16d` it has `gemini.image.generate` and `gemini.image.edit`,
-  and nothing for ElevenLabs, Rime, Speechmatics or Recraft. This pack does not
-  call those two operations.
+
+The relay is not a change of address: a call names the method, path, headers and
+body, and the answer's body comes back as base64. A `GET` runs at once; every
+other method waits for the owner to approve that exact request. A grant bound to
+an enrolled computer sends at most 64 KiB a call.
 
 `openpassword secret exec` keeps a key out of files and asks its owner first,
 but it hands the raw key to the process, and revoking the approval afterwards
