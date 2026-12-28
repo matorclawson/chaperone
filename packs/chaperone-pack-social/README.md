@@ -29,6 +29,13 @@ The other networks take a ready access token, and this pack does not renew it:
 | Bluesky | `BLUESKY_APP_PASSWORD`, an app password, never the account one | `BLUESKY_IDENTIFIER`, the handle. The account must be on `bsky.social` | until revoked |
 | Instagram | `INSTAGRAM_ACCESS_TOKEN` (Facebook Login; the Instagram Login kind cannot upload a file) | `INSTAGRAM_USER_ID` | chosen when the token is configured |
 
+The server holds these raw tokens and sends them to the networks. It cannot yet
+send its requests through OpenPassword under a revocable grant: OpenPassword
+offers named operations, not a proxy for a network's own API, and this pack does
+not call those operations. At commit `506e16d` it has some for YouTube,
+LinkedIn, Instagram, X and Bluesky; they are not the same as this pack's tools.
+`openpassword secret exec` also hands the raw value to the process.
+
 ## Call
 
 An MCP server over stdio, run as
