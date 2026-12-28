@@ -61,7 +61,8 @@ to send its requests through OpenPassword under a revocable grant. At commit
 The relay is not a change of address: a call names the method, path, headers and
 body, and the answer's body comes back as base64. A `GET` runs at once; every
 other method waits for the owner to approve that exact request. A grant bound to
-an enrolled computer sends at most 64 KiB a call.
+an enrolled computer sends at most 64 KiB a call,
+counting the whole encoded request, so a file in it must be smaller.
 
 `openpassword secret exec` keeps a key out of files and asks its owner first,
 but it hands the raw key to the process, and revoking the approval afterwards
