@@ -145,7 +145,8 @@ pack's skill, were run with Claude Code 2.1.358, Codex 0.167.1 and Agy 1.6.4,
 each against an empty throwaway configuration (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`
 and, for Agy, `HOME`), with placeholder paths. All three stored the command and
 its arguments unchanged. No server was started, so this shows registration only.
-No tool call was tried in Agy. For the skills the packs ship, the same day: with
+
+No tool call was tried in Agy. For the skills the packs ship, on 2026-12-25: with
 their folders in a project's own skill folder, Claude Code 2.1.358 and Codex
 0.167.1 listed them from a link, and Agy 1.6.4 from a copy but not a link. The
 folders under `HOME` were not tried.
