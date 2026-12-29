@@ -251,7 +251,8 @@ pub(crate) fn migrate() -> Result<(), String> {
     // Refused before anything is copied: a copy would stop following the link.
     if move_policy && before.is_symlink() {
         return Err(format!(
-            "{} is a link; link {} to your policy yourself",
+            "{} is a link; link {} to your policy yourself, then run \
+             `chaperone migrate-paths` again before removing old files",
             before.display(),
             now.display()
         ));

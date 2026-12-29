@@ -96,7 +96,8 @@ All under `HOME`. Releases up to v0.0.3 used other places.
 An old policy or old counts are still used while the new place has none, and an
 old default policy is named as deprecated. `chaperone migrate-paths` copies the
 policy, counts and receipts across. It replaces nothing and removes nothing, and
-it refuses a default policy that is a link. Stop running wrappers first: one that
+it refuses a default policy that is a link: link the new path to your policy
+yourself, then run it again, before removing old files. Stop running wrappers first: one that
 is still running keeps counting in the old place. A v0.0.3 binary reads only the
 old places.
 
