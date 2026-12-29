@@ -143,9 +143,14 @@ policy, so set it only on a server entry that goes through `wrap-mcp`.
 The `mcp add` commands above were read from each tool's `--help` and not run.
 No tool call was tried in Agy. For the skills the packs ship, the same day: with
 their folders in a project's own skill folder, Claude Code 2.1.358 and Codex
-0.167.1 listed them from a link, and Agy 1.6.4 from a copy but not a link. No
-pack tool was called through a skill, and the folders under `HOME` were not
-tried.
+0.167.1 listed them from a link, and Agy 1.6.4 from a copy but not a link. The
+folders under `HOME` were not tried.
+
+On 2026-12-29, from the social pack's skill linked into a project's skill folder,
+Claude Code 2.1.358 and Codex 0.167.1 (with the approval setting above) each
+called `publish_status` through `wrap-mcp` and got `not_started`. It reads the
+local ledger only. No other pack tool has been called through a skill, and Agy
+has made no tool call.
 
 ## Secrets from OpenPassword
 
