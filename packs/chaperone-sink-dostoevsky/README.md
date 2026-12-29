@@ -15,4 +15,9 @@ python3 sink.py --url http://127.0.0.1:8787 --topic chaperone-receipts receipts.
   guessable input can still be matched by guessing.
 - It sends one log when you run it. It does not follow a log as it grows.
 
-Tested against a stand-in for the HTTP API, not a running gateway.
+The tests use a stand-in for the HTTP API. On 2026-12-29, on macOS, the sink was
+also run by hand against the Rust gateway built from Dostoevsky `cd359f5`, on
+loopback with a new journal. The three receipts of
+`contracts/chaperone-v1/fixtures/receipts.jsonl` read back byte for byte. Sending
+the log again, before and after a gateway restart, added nothing, and a wrong
+token was refused with status 401. TLS, a longer log and retention were not tried.
