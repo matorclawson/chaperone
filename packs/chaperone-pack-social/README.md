@@ -246,8 +246,13 @@ cp -R /absolute/path/to/packs/chaperone-pack-social ~/.gemini/config/skills/
 
 On 25 December 2026, with the folders in a project's own `.claude/skills/` or
 `.agents/skills/`, Claude Code 2.1.358 and Codex 0.167.1 listed the skill from a
-link, and Agy 1.6.4 from a copy. The folders under your home were not tried, nor
-was a pack's tool called from any of the three through its skill.
+link, and Agy 1.6.4 from a copy. The folders under your home were not tried.
+
+On 29 December 2026, Claude Code 2.1.358 and Codex 0.167.1 each called
+`publish_status` through this skill, from a project's skill folder, and got
+`not_started` for a new key. Codex needed
+`default_tools_approval_mode="approve"` for the server (see the main `README.md`).
+No publishing tool was called, and Agy has made no call.
 
 ## Before live use
 
