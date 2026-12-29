@@ -5,6 +5,8 @@
 - The studio media and social pack READMEs now say that both packs hold raw
   provider keys and do not yet send their requests through OpenPassword, and
   what its `stored_secret.call` relay would and would not cover.
+- `docs/openpassword-proxy-contract.md` proposes what the packs need from an
+  OpenPassword API proxy. None of it is built.
 
 ## v0.0.3 (2026-12-27)
 
