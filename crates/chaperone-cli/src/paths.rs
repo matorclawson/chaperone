@@ -84,30 +84,87 @@ pub(crate) fn logs_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// The name of one policy's counts, after the policy's path. The default policy
-/// goes by where it was up to v0.0.3, wherever it is now and however a caller
-/// names it, so that all of its callers count in one place.
-fn caps_name(home: &Path, policy: &Path) -> Result<String, String> {
-    let failed = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
-    let mut policy = policy.canonicalize().map_err(|e| failed(policy, e))?;
-    let before = home.join(CONFIG.before).join(POLICY);
-    let before = match before.canonicalize() {
-        Ok(path) => path,
-        // Removed once migrated: the name it had.
-        Err(_) => home
-            .canonicalize()
-            .map_err(|e| failed(home, e))?
-            .join(CONFIG.before)
-            .join(POLICY),
-    };
-    let now = home.join(CONFIG.now).join(POLICY).canonicalize();
-    if now.is_ok_and(|now| now == policy) {
-        policy = before;
-    }
-    Ok(format!(
+/// In the new state folder: the name the default policy's counts go by.
+const RECORD: &str = "default-counts";
+
+fn name_after(policy: &Path) -> String {
+    format!(
         "caps-{}",
         sha256::hex(policy.as_os_str().as_encoded_bytes())
-    ))
+    )
+}
+
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Where the default policy was up to v0.0.3, with any links followed.
+fn old_default(home: &Path) -> Result<PathBuf, String> {
+    let before = home.join(CONFIG.before).join(POLICY);
+    match before.canonicalize() {
+        Ok(path) => Ok(path),
+        // Removed once migrated.
+        Err(_) => Ok(resolve(home)?.join(CONFIG.before).join(POLICY)),
+    }
+}
+
+/// The name `migrate-paths` wrote down, if it has.
+fn recorded(home: &Path) -> Result<Option<String>, String> {
+    let record = home.join(STATE.now).join(RECORD);
+    if !present(&record)? {
+        return Ok(None);
+    }
+    let name =
+        std::fs::read_to_string(&record).map_err(|e| format!("{}: {e}", record.display()))?;
+    if !is_counts(&name) {
+        return Err(format!("{} is damaged", record.display()));
+    }
+    Ok(Some(name))
+}
+
+/// The name of one policy's counts, after the policy's path. The default policy
+/// goes by where it was up to v0.0.3, wherever it is now and however a caller
+/// names it, so that all of its callers count in one place. Links on the way
+/// there are gone once the old files are, so the name is then the one recorded.
+fn caps_name(home: &Path, policy: &Path) -> Result<String, String> {
+    let policy = resolve(policy)?;
+    let before = old_default(home)?;
+    let now = home.join(CONFIG.now).join(POLICY).canonicalize();
+    if policy == before || now.is_ok_and(|now| now == policy) {
+        return Ok(recorded(home)?.unwrap_or_else(|| name_after(&before)));
+    }
+    Ok(name_after(&policy))
+}
+
+/// Writes down the default policy's counts name, unless it already is.
+fn record(home: &Path) -> Result<(), String> {
+    let dir = home.join(STATE.now);
+    let file = dir.join(RECORD);
+    if present(&file)? {
+        return Ok(());
+    }
+    create(&dir)?;
+    publish(&file, name_after(&old_default(home)?).as_bytes(), None)
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Writes a file that appears whole or not at all, never over one that is there.
+fn publish(to: &Path, bytes: &[u8], permissions: Option<std::fs::Permissions>) -> io::Result<()> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(format!(".{}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    let written = std::fs::File::create_new(&part).and_then(|mut file| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        // Unlike a rename, a link does not replace a file that appeared since.
+        std::fs::hard_link(&part, to)
+    });
+    let _ = std::fs::remove_file(&part);
+    written
 }
 
 /// Where the caps of one policy are counted across processes. Counts that are
@@ -138,18 +195,7 @@ fn copy_new(from: &Path, to: &Path) -> Result<bool, String> {
     }
     let bytes = std::fs::read(from).map_err(failed)?;
     let permissions = std::fs::metadata(from).map_err(failed)?.permissions();
-    let mut part = to.as_os_str().to_owned();
-    part.push(format!(".{}.part", std::process::id()));
-    let part = PathBuf::from(part);
-    let written = std::fs::File::create_new(&part).and_then(|mut file| {
-        file.set_permissions(permissions)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        // Unlike a rename, a link does not replace a file that appeared since.
-        std::fs::hard_link(&part, to)
-    });
-    let _ = std::fs::remove_file(&part);
-    written.map_err(failed)?;
+    publish(to, &bytes, Some(permissions)).map_err(failed)?;
     if std::fs::read(to).map_err(failed)? != bytes {
         return Err(format!(
             "{} does not match {}",
@@ -196,7 +242,12 @@ pub(crate) fn migrate() -> Result<(), String> {
     let (old_state, state) = (home.join(STATE.before), home.join(STATE.now));
     let before = home.join(CONFIG.before).join(POLICY);
     let now = home.join(CONFIG.now).join(POLICY);
-    let move_policy = present(&before)? && !present(&now)?;
+    let old_policy = present(&before)?;
+    let move_policy = old_policy && !present(&now)?;
+    // Before the refusal below: a linked policy is moved by hand.
+    if old_policy {
+        record(&home)?;
+    }
     // Refused before anything is copied: a copy would stop following the link.
     if move_policy && before.is_symlink() {
         return Err(format!(

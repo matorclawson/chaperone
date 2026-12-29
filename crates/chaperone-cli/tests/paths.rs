@@ -200,6 +200,39 @@ fn every_way_of_naming_the_default_policy_counts_in_one_place() {
 }
 
 #[test]
+fn a_linked_old_policy_keeps_its_count_once_removed() {
+    // The folder linked, which is copied, or the file, which is linked by hand.
+    for folder in [true, false] {
+        let home = Home::new(if folder {
+            "linked-folder"
+        } else {
+            "linked-file"
+        });
+        home.write("real/chaperone.yaml", POLICY);
+        let old = policy_in(&home, OLD_CONFIG);
+        let (link, target) = if folder {
+            (old.parent().unwrap().to_path_buf(), home.0.join("real"))
+        } else {
+            (old.clone(), home.0.join("real/chaperone.yaml"))
+        };
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(home.say("a").0);
+
+        let migrated = home.chaperone(&["migrate-paths"]);
+        assert_eq!(migrated.status.success(), folder, "{migrated:?}");
+        if !folder {
+            let new = policy_in(&home, NEW_CONFIG);
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target, new).unwrap();
+        }
+        std::fs::remove_file(&link).unwrap();
+        let (ran, said) = home.say("b");
+        assert!(!ran, "the cap was started again: {said}");
+    }
+}
+
+#[test]
 fn migrating_never_replaces_a_new_policy() {
     let home = Home::new("keep");
     home.write(&format!("{OLD_CONFIG}/chaperone.yaml"), POLICY);
