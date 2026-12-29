@@ -253,5 +253,10 @@ fn migrating_refuses_a_linked_policy() {
     std::os::unix::fs::symlink(home.0.join("mine.yaml"), &old).unwrap();
     let out = home.chaperone(&["migrate-paths"]);
     assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("run `chaperone migrate-paths` again"),
+        "{said}"
+    );
     assert!(!policy_in(&home, NEW_CONFIG).exists());
 }
