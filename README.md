@@ -154,8 +154,11 @@ folders under `HOME` were not tried.
 On 2026-12-29, from the social pack's skill linked into a project's skill folder,
 Claude Code 2.1.358 and Codex 0.167.1 (with the approval setting above) each
 called `publish_status` through `wrap-mcp` and got `not_started`. It reads the
-local ledger only. No other pack tool has been called through a skill, and Agy
-has made no tool call.
+local ledger only. The same day each also called `recraft_balance` through the
+studio media pack's skill and got `RECRAFT_API_KEY is not set`: the key was
+unset and `server.py` was registered without `launch.py`, so nothing was sent to
+Recraft. No other pack tool has been called through a skill, and Agy has made no
+tool call.
 
 ## Secrets from OpenPassword
 
