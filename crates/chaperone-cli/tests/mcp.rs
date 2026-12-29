@@ -202,7 +202,7 @@ fn a_compiled_command_writes_v2_receipts_when_compiled_to() {
     let logs = dir.join(if cfg!(target_os = "macos") {
         "Library/Logs/ac.zeo/chaperone"
     } else {
-        ".local/state/chaperone"
+        ".local/state/ac.zeo/chaperone/logs"
     });
     let written: String = std::fs::read_dir(logs)
         .unwrap()

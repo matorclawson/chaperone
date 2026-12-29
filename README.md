@@ -68,10 +68,10 @@ The skill is only read. `--out` must be a new directory; it gets a command and a
 `chaperone run` as the tool `<name>_<file>`, where the name is `--name` or the
 skill's folder. Links, and names beyond letters, digits, `_ . -`, are refused.
 Without `--policy`, each call
-reads the default policy under the caller's `HOME`
-(`Library/Application Support/ac.zeo/chaperone/chaperone.yaml` on macOS,
-`.config/chaperone/chaperone.yaml` on Linux). Receipts go to
-`Library/Logs/ac.zeo/chaperone/` or `.local/state/chaperone/` there. Know these:
+reads the default policy under the caller's `HOME`,
+`.config/ac.zeo/chaperone/chaperone.yaml`. Receipts go to
+`Library/Logs/ac.zeo/chaperone/` on macOS or
+`.local/state/ac.zeo/chaperone/logs/` on Linux there. Know these:
 
 - This routes calls; it is not a sandbox. Running a script directly, or
   following the original `SKILL.md`, skips the gate.
@@ -82,6 +82,23 @@ reads the default policy under the caller's `HOME`
 - There is no check of single arguments and no memory ceiling. The limits of
   `chaperone run` apply: no standard input, and a timeout ends the script but
   not necessarily what it started.
+
+## Where files are kept
+
+All under `HOME`. Releases up to v0.0.3 used other places.
+
+| What | Now | Up to v0.0.3, macOS | Up to v0.0.3, Linux |
+| --- | --- | --- | --- |
+| Default policy | `.config/ac.zeo/chaperone/` | `Library/Application Support/ac.zeo/chaperone/` | `.config/chaperone/` |
+| Shared cap counts | macOS `Library/Application Support/ac.zeo.chaperone/`, Linux `.local/share/ac.zeo/chaperone/` | `Library/Logs/ac.zeo/chaperone/` | `.local/state/chaperone/` |
+| Receipts | macOS `Library/Logs/ac.zeo/chaperone/`, Linux `.local/state/ac.zeo/chaperone/logs/` | unchanged | `.local/state/chaperone/` |
+
+An old policy or old counts are still used while the new place has none, and an
+old default policy is named as deprecated. `chaperone migrate-paths` copies the
+policy, counts and receipts across. It replaces nothing and removes nothing, and
+it refuses a default policy that is a link. Stop running wrappers first: one that
+is still running keeps counting in the old place. A v0.0.3 binary reads only the
+old places.
 
 ## Claude Code, Codex and Agy
 

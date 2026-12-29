@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaperone_core::card::{Approval, APPROVAL_SECONDS};
 use chaperone_core::policy::Policy;
 use chaperone_core::proxy::{Approver, Gate, Send};
-use chaperone_core::receipt::{self, ReceiptWriter};
+use chaperone_core::receipt::ReceiptWriter;
 use chaperone_core::scrub;
-use chaperone_core::sha256;
 
+use crate::paths::{default_policy, logs_dir, shared_caps};
 use crate::queue::{Event, Peer, Queues, MAX_BYTES};
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
@@ -171,44 +171,9 @@ impl Approver for Terminal {
     }
 }
 
-fn home() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| "HOME is not set".into())
-}
-
-pub(crate) fn default_policy() -> Result<PathBuf, String> {
-    let dir = if cfg!(target_os = "macos") {
-        "Library/Application Support/ac.zeo/chaperone"
-    } else {
-        ".config/chaperone"
-    };
-    Ok(home()?.join(dir).join("chaperone.yaml"))
-}
-
-fn state_dir() -> Result<PathBuf, String> {
-    let dir = home()?.join(if cfg!(target_os = "macos") {
-        "Library/Logs/ac.zeo/chaperone"
-    } else {
-        ".local/state/chaperone"
-    });
-    receipt::create_dir_durably(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
-}
-
-/// Where the caps of one policy are counted across processes.
-pub(crate) fn shared_caps(policy: &Path) -> Result<PathBuf, String> {
-    let policy = policy
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", policy.display()))?;
-    let name = sha256::hex(policy.as_os_str().as_encoded_bytes());
-    Ok(state_dir()?.join(format!("caps-{name}")))
-}
-
 /// One log per run: a log has one writer at a time.
 pub(crate) fn default_receipts() -> Result<PathBuf, String> {
-    let dir = state_dir()?;
+    let dir = logs_dir()?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock is before 1970")?;

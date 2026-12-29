@@ -1,5 +1,6 @@
 mod gate;
 mod mcp;
+mod paths;
 mod queue;
 mod run;
 mod skill;
@@ -30,6 +31,7 @@ const USAGE: &str = "usage:
   chaperone receipts verify <log.jsonl>
   chaperone scrub [--max-bytes N] < input
   chaperone upgrade --check
+  chaperone migrate-paths
   chaperone --version";
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
@@ -53,6 +55,7 @@ fn dispatch(args: &[&str]) -> Result<ExitCode, String> {
     match args {
         ["--version"] => println!("chaperone {}", env!("CARGO_PKG_VERSION")),
         ["upgrade", "--check"] => return upgrade::check(),
+        ["migrate-paths"] => paths::migrate()?,
         ["wrap-mcp", rest @ ..] => wrap::run(rest, USAGE)?,
         ["run", rest @ ..] => return run::run(rest, USAGE),
         ["wrap-skill", rest @ ..] => skill::wrap(rest, USAGE)?,

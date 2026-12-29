@@ -155,7 +155,7 @@ fn approval_caps_and_receipts_hold_through_the_command() {
     let logs = dir.0.join(if cfg!(target_os = "macos") {
         "Library/Logs/ac.zeo/chaperone"
     } else {
-        ".local/state/chaperone"
+        ".local/state/ac.zeo/chaperone/logs"
     });
     let written: String = fs::read_dir(logs)
         .unwrap()
@@ -208,7 +208,7 @@ fn v2_receipts_are_written_when_the_command_asks_for_them() {
     let logs = dir.0.join(if cfg!(target_os = "macos") {
         "Library/Logs/ac.zeo/chaperone"
     } else {
-        ".local/state/chaperone"
+        ".local/state/ac.zeo/chaperone/logs"
     });
     let written: String = fs::read_dir(logs)
         .unwrap()
