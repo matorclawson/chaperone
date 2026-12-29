@@ -155,6 +155,51 @@ fn counts_from_an_earlier_version_still_count_and_are_migrated() {
 }
 
 #[test]
+fn every_way_of_naming_the_default_policy_counts_in_one_place() {
+    for migrate_first in [false, true] {
+        let home = Home::new(if migrate_first {
+            "named-after"
+        } else {
+            "named"
+        });
+        home.write(&format!("{OLD_CONFIG}/chaperone.yaml"), POLICY);
+        let old = policy_in(&home, OLD_CONFIG);
+        let new = policy_in(&home, NEW_CONFIG);
+        let named = |policy: &Path, argument: &str| {
+            let policy = policy.to_str().unwrap();
+            let args = [
+                "run",
+                "--tool",
+                "say",
+                "--policy",
+                policy,
+                "--",
+                "/bin/echo",
+                argument,
+            ];
+            home.chaperone(&args).status.success()
+        };
+        if migrate_first {
+            assert!(home.chaperone(&["migrate-paths"]).status.success());
+        }
+        // A wrapper written before still names the old path.
+        assert!(named(&old, "a"));
+        if !migrate_first {
+            assert!(home.chaperone(&["migrate-paths"]).status.success());
+        }
+        assert!(!home.say("b").0, "the default policy had its own count");
+        assert!(!named(&new, "c"), "the new path had its own count");
+        assert!(!named(&old, "d"));
+
+        std::fs::remove_file(&old).unwrap();
+        assert!(
+            !home.say("e").0,
+            "removing the old policy started the cap again"
+        );
+    }
+}
+
+#[test]
 fn migrating_never_replaces_a_new_policy() {
     let home = Home::new("keep");
     home.write(&format!("{OLD_CONFIG}/chaperone.yaml"), POLICY);

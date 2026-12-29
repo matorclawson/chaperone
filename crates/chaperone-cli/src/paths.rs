@@ -84,10 +84,26 @@ pub(crate) fn logs_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn caps_name(policy: &Path) -> Result<String, String> {
-    let policy = policy
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", policy.display()))?;
+/// The name of one policy's counts, after the policy's path. The default policy
+/// goes by where it was up to v0.0.3, wherever it is now and however a caller
+/// names it, so that all of its callers count in one place.
+fn caps_name(home: &Path, policy: &Path) -> Result<String, String> {
+    let failed = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    let mut policy = policy.canonicalize().map_err(|e| failed(policy, e))?;
+    let before = home.join(CONFIG.before).join(POLICY);
+    let before = match before.canonicalize() {
+        Ok(path) => path,
+        // Removed once migrated: the name it had.
+        Err(_) => home
+            .canonicalize()
+            .map_err(|e| failed(home, e))?
+            .join(CONFIG.before)
+            .join(POLICY),
+    };
+    let now = home.join(CONFIG.now).join(POLICY).canonicalize();
+    if now.is_ok_and(|now| now == policy) {
+        policy = before;
+    }
     Ok(format!(
         "caps-{}",
         sha256::hex(policy.as_os_str().as_encoded_bytes())
@@ -98,8 +114,8 @@ fn caps_name(policy: &Path) -> Result<String, String> {
 /// already in the old place stay there until they are migrated, so that they
 /// are not started again from nothing.
 pub(crate) fn shared_caps(policy: &Path) -> Result<PathBuf, String> {
-    let name = caps_name(policy)?;
     let home = home()?;
+    let name = caps_name(&home, policy)?;
     let dir = home.join(STATE.now);
     let now = dir.join(&name);
     let before = home.join(STATE.before).join(&name);
@@ -195,23 +211,6 @@ pub(crate) fn migrate() -> Result<(), String> {
         copied += usize::from(copy_new(&old_state.join(&name), &state.join(&name))?);
     }
     if move_policy {
-        // Counts are named after the policy's path, so they move with it. They
-        // are copied first: until the policy is there, nothing looks for them.
-        // Any that were in the old place have been copied into this one.
-        let counted = state.join(caps_name(&before)?);
-        if present(&counted)? {
-            let dir = now.parent().ok_or("the policy has no folder")?;
-            create(dir)?;
-            let target = dir
-                .canonicalize()
-                .map_err(|e| format!("{}: {e}", dir.display()))?
-                .join(POLICY);
-            let name = format!(
-                "caps-{}",
-                sha256::hex(target.as_os_str().as_encoded_bytes())
-            );
-            copied += usize::from(copy_new(&counted, &state.join(name))?);
-        }
         copied += usize::from(copy_new(&before, &now)?);
     }
     let (old_logs, logs) = (home.join(LOGS.before), home.join(LOGS.now));
