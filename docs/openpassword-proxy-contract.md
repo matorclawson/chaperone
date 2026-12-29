@@ -54,9 +54,31 @@ adds the credential the provider expects (`xi-api-key`, `x-goog-api-key`,
 8. **One grant for one account.** A social server serves one account, and each
    account has its own connection.
 
+## Returned upload addresses
+
+YouTube, LinkedIn and Instagram answer one request with the full address for the
+next. A changed base address does not catch that, so the pack sends the follow-up
+through the proxy and names the address:
+
+```
+PUT <base>/_target
+OpenPassword-Target: https://www.googleapis.com/upload/youtube/v3/videos?upload_id=...
+OpenPassword-Credential: attach
+Authorization: Bearer <proxy key>
+```
+
+The method, body and other headers are those of the follow-up. For each
+connection the owner lists the hosts and path prefixes a target may have, and
+whether the credential may go there. The proxy sends nothing to any other
+address. `OpenPassword-Credential: none` leaves the credential off, as the pack
+does today for LinkedIn's video parts; `attach` adds it only where the
+connection allows. The proxy removes its own headers before sending.
+
 ## Upstreams
 
-Sizes are the largest one request a pack sends today.
+Sizes are the largest one request a pack sends today. Where a file is sent as
+multipart, the body is the file and a frame of fields and boundaries; a cap on
+body size has to allow 1 MiB more than the file.
 
 ### Studio media
 
@@ -64,8 +86,8 @@ Sizes are the largest one request a pack sends today.
 | --- | --- | --- | --- |
 | ElevenLabs | `api.elevenlabs.io` | `POST /v1/text-to-speech/{voice}`, `POST /v1/sound-generation` | small JSON |
 | Rime | `users-east.rime.ai` | `POST /v1/rime-tts` | small JSON |
-| Speechmatics | `asr.api.speechmatics.com` | `POST /v2/jobs`, `GET /v2/jobs/{id}`, `GET /v2/jobs/{id}/transcript` | 64 MiB |
-| Recraft | `external.api.recraft.ai` | `POST /v1/images/{imageToImage,vectorize,removeBackground}`, `GET /v1/users/me` | 64 MiB |
+| Speechmatics | `asr.api.speechmatics.com` | `POST /v2/jobs`, `GET /v2/jobs/{id}`, `GET /v2/jobs/{id}/transcript` | 64 MiB file and frame |
+| Recraft | `external.api.recraft.ai` | `POST /v1/images/{imageToImage,vectorize,removeBackground}`, `GET /v1/users/me` | 64 MiB file and frame |
 | Gemini | `generativelanguage.googleapis.com` | `POST /v1beta/interactions` | 86 MiB (a 64 MiB image in base64) |
 
 Answers are up to 128 MiB. Recraft then returns a link on `recraft.ai`, which
@@ -81,16 +103,13 @@ the pack fetches directly with no credential.
 | Instagram | `graph.facebook.com`, `rupload.facebook.com` | `POST /v27.0/{user}/media`, `POST /v27.0/{user}/media_publish`, `GET /v27.0/{id}`, one upload to the returned address | 1 GiB |
 | Bluesky | `bsky.social` | `POST /xrpc/com.atproto.repo.{uploadBlob,createRecord}` | 2,000,000 bytes |
 
-Three things a plain header swap does not cover:
+Two sign-ins a plain header swap does not cover:
 
-- **Returned upload addresses** (YouTube, LinkedIn, Instagram). The proxy has to
-  accept an address the provider returned, on hosts the connection lists, and
-  say whether it adds the credential: LinkedIn's video parts are sent without one.
-- **YouTube's sign-in.** The pack now trades a client secret and refresh token
-  for an access token itself. The proxy would hold all three and add the access
-  token, and the pack would skip the trade.
-- **Bluesky's sign-in.** The pack sends an app password in the body of
-  `createSession`. The proxy would have to hold the session and add its token.
+- **YouTube.** The pack now trades a client secret and refresh token for an
+  access token itself. The proxy would hold all three and add the access token,
+  and the pack would skip the trade.
+- **Bluesky.** The pack sends an app password in the body of `createSession`. The
+  proxy would have to hold the session and add its token.
 
 The receipt sink for Dostoevsky posts to a server its operator names, often on
 loopback, with `DOSTOEVSKY_TOKEN`. It needs the same treatment for an origin the
@@ -102,6 +121,19 @@ Each fixed origin becomes a base address with today's value as its default. With
 a base address set, the pack reads the proxy key, needs no provider key and no
 Keychain item, and reads `OpenPassword-Outcome`. A base address is accepted only
 if it is `https`, or `http` on loopback.
+
+## What a first version is expected to leave out
+
+OpenPassword's maintainer said on 29 December 2026 that the proxy is not built
+and that its first version will not take large or streamed bodies, follow
+returned upload addresses on other hosts, make sign-in exchanges, cap spend in a
+provider's units, reach loopback or plain-http upstreams, or sign requests. No
+size limit is set yet. Passing other request headers, returning the response
+headers above, the outcome marker, a 300 second limit and one process for
+several connections are not settled.
+
+That leaves ElevenLabs and Rime, and likely text posts to X and LinkedIn, as the
+first that could move. Uploads stay on their current path.
 
 ## Open questions
 
