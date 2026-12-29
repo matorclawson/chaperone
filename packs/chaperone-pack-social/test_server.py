@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -500,6 +501,13 @@ class Gated(Root):
         # Closing needs no approval, so it works where publishing is denied.
         closed = json.loads(answers[2]["result"]["content"][0]["text"])
         self.assertEqual(closed, {"state": "failed", "reason": "closed"})
+
+
+class Policy(unittest.TestCase):
+    def test_the_shipped_policy_names_exactly_the_tools_served(self):
+        policy = (HERE / "chaperone.yaml").read_text(encoding="utf-8")
+        named = re.findall(r"^  ([a-z0-9_]+):$", policy.split("\ntools:\n")[1], re.M)
+        self.assertEqual(sorted(named), sorted(server.TOOLS))
 
 
 class Skill(unittest.TestCase):

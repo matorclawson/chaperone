@@ -425,6 +425,12 @@ class Skill(unittest.TestCase):
         self.assertEqual([tool for tool in tools if tool not in text], [])
 
 
+class Policy(unittest.TestCase):
+    def test_the_shipped_policy_names_exactly_the_tools_served(self):
+        policy = (Path(__file__).resolve().parent / "chaperone.yaml").read_text(encoding="utf-8")
+        self.assertEqual(sorted(yaml_tools(policy)), sorted(server.TOOLS))
+
+
 def yaml_tools(policy):
     return re.findall(r"^  ([a-z0-9_]+):$", policy.split("\ntools:\n")[1], re.M)
 
