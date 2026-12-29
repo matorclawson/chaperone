@@ -11,7 +11,8 @@ use chaperone_core::proxy::{Gate, Send};
 use chaperone_core::receipt::ReceiptWriter;
 use chaperone_core::value::Json;
 
-use crate::wrap::{default_policy, default_receipts, shared_caps, Terminal};
+use crate::paths::{default_policy, shared_caps};
+use crate::wrap::{default_receipts, Terminal};
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 

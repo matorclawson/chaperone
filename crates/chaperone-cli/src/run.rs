@@ -15,7 +15,8 @@ use chaperone_core::receipt::ReceiptWriter;
 use chaperone_core::scrub::{self, TRUNCATION_MARKER};
 use chaperone_core::value::Json;
 
-use crate::wrap::{default_policy, default_receipts, shared_caps, Terminal};
+use crate::paths::{default_policy, shared_caps};
+use crate::wrap::{default_receipts, Terminal};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Most kept from each of the command's output streams.

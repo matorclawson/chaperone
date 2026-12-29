@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- **Moved files.** The default policy is now
+  `~/.config/ac.zeo/chaperone/chaperone.yaml`, shared cap counts moved out of the
+  log folder, and Linux receipts moved under `ac.zeo`. Old files are still used
+  while the new place has none. `chaperone migrate-paths` copies them across.
+  See "Where files are kept" in `README.md`.
 - The studio media and social pack READMEs now say that both packs hold raw
   provider keys and do not yet send their requests through OpenPassword, and
   what its `stored_secret.call` relay would and would not cover.
