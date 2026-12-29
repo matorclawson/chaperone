@@ -98,6 +98,13 @@ On 25 December 2026, with the folders in a project's own `.claude/skills/` or
 link, and Agy 1.6.4 from a copy. The folders under your home were not tried, nor
 was a pack's tool called from any of the three through its skill.
 
+On 29 December 2026, with the folder linked into a project's skill folder,
+Claude Code 2.1.358 and Codex 0.167.1 (with `default_tools_approval_mode`, see
+the repository README) each called `recraft_balance` through this skill. The key
+was unset and `server.py` was registered without `launch.py`, so each got
+`RECRAFT_API_KEY is not set`, no request was sent and no file was left. The
+receipts verified. Agy has made no call.
+
 ## What the gate does and does not do
 
 - The shipped policy lets all nine tools run unattended, at most 30 calls a

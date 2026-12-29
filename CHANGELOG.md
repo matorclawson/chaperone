@@ -13,8 +13,9 @@
 - `docs/openpassword-proxy-contract.md` proposes what the packs need from an
   OpenPassword API proxy. None of it is built.
 - Claude Code and Codex each called the social pack's `publish_status` through
-  its skill. No other pack tool has been called that way, nothing has been
-  published, and Agy has made no tool call.
+  its skill, and the studio media pack's `recraft_balance`, which was refused for
+  want of a key before any request. No other pack tool has been called that way,
+  nothing has been published, and Agy has made no tool call.
 
 ## v0.0.3 (2026-12-27)
 
