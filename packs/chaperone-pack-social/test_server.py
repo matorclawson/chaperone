@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -522,6 +523,41 @@ class Skill(unittest.TestCase):
         # Plain YAML: nothing that would start a mapping or a comment.
         self.assertTrue(value[0].isalpha() and ": " not in value and " #" not in value)
         self.assertLessEqual(len(value), 1024)
+
+
+@unittest.skipUnless(os.environ.get("CHAPERONE_BIN"), "CHAPERONE_BIN is not set")
+class SkillCommand(unittest.TestCase):
+    """One call through the server registered as SKILL.md says to."""
+
+    def test_the_registered_command_answers_a_call(self):
+        folder = Path(__file__).resolve().parent
+        text = (folder / "SKILL.md").read_text(encoding="utf-8")
+        block = text.split("```sh\n")[1].split("```")[0].replace("\\\n", " ")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            words = shlex.split(block)
+            command = [word.replace("PACK", str(folder)).replace("=/abs/", f"={root}/")
+                       for word in words[words.index("--") + 1:]]
+            command[command.index("chaperone")] = os.environ["CHAPERONE_BIN"]
+            env = {"PATH": os.environ["PATH"], "HOME": str(root),
+                   "PYTHONDONTWRITEBYTECODE": "1"}
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "publish_status", "arguments": {"idempotency_key": "never-used"}}},
+            ]
+            # A home of its own, for the receipts and the shared counts.
+            ran = subprocess.run(
+                command, input="".join(json.dumps(r) + "\n" for r in requests),
+                env=env, capture_output=True, text=True, timeout=60)
+            answers = {a.get("id"): a for a in map(json.loads, ran.stdout.splitlines())}
+            self.assertIn(2, answers, ran.stderr)
+            result = answers[2]["result"]
+            self.assertFalse(result.get("isError"), result)
+            self.assertIn("not_started", result["content"][0]["text"])
 
 
 if __name__ == "__main__":
