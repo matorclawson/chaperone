@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `examples/openpassword-mcp.yaml` and the README show Chaperone in front of
+  `openpassword mcp`, so that no upstream secret reaches the agent's side. Run
+  without a broker only.
 - **Moved files.** The default policy is now
   `~/.config/ac.zeo/chaperone/chaperone.yaml`, shared cap counts moved out of the
   log folder, and Linux receipts moved under `ac.zeo`. Old files are still used

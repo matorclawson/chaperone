@@ -162,9 +162,30 @@ tool call.
 
 ## Secrets from OpenPassword
 
-A wrapped server inherits Chaperone's environment, so no plugin is needed: let
-[OpenPassword](https://openpassword.ai) start Chaperone, after its owner
-approves.
+[OpenPassword](https://openpassword.ai) can keep a secret on its own side and
+make the call for the agent. Where what you need is one of its connections or a
+remote MCP server it holds, put Chaperone in front of its MCP server. No
+upstream secret then has to be in the environment of the agent, Chaperone or the server:
+
+```sh
+chaperone wrap-mcp --policy examples/openpassword-mcp.yaml -- openpassword mcp
+```
+
+- [The example policy](examples/openpassword-mcp.yaml) lets the tools that only
+  read run, asks before `chat` and `invoke`, and denies the rest.
+- The broker adds the tools of remote MCP servers as `server__tool`. They are
+  denied until you list them.
+- `openpassword mcp` uses its own grant, chosen by `OPENPASSWORD_AGENT` and
+  `OPENPASSWORD_BROKER`. That grant still needs protecting.
+
+On 2026-12-29, on macOS, this was run with `openpassword` 0.5.16, an empty
+`HOME` and no reachable broker. Its seven built-in tools were listed through
+Chaperone, `whoami` reached it, `invoke` was refused for want of a terminal to
+ask on, an unlisted `server__tool` name was denied, and the receipts verified. No
+call has reached a broker.
+
+A server that needs the value itself can be started by OpenPassword, after its
+owner approves. This does put the secret in the server's environment:
 
 ```sh
 openpassword secret exec --agent my-agent --secret API_KEY=my-api-key \
@@ -186,7 +207,7 @@ as its maintainer reports from the source. It has not been run end to end here.
 
 ## Secrets from the macOS Keychain
 
-No plugin is needed here either: start the server through a shell that reads the
+No plugin is needed here: start the server through a shell that reads the
 item, so the value reaches the server and not Chaperone itself.
 
 ```sh
