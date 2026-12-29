@@ -140,8 +140,13 @@ server was given `default_tools_approval_mode="approve"`. That turns off Codex's
 own question for every tool of that server and leaves the decision to the
 policy, so set it only on a server entry that goes through `wrap-mcp`.
 
-The `mcp add` commands above were read from each tool's `--help` and not run.
-No tool call was tried in Agy. For the skills the packs ship, the same day: with
+On 2026-12-29 the `mcp add` command above, and the longer one in the studio media
+pack's skill, were run with Claude Code 2.1.358, Codex 0.167.1 and Agy 1.6.4,
+each against an empty throwaway configuration (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`
+and, for Agy, `HOME`), with placeholder paths. All three stored the command and
+its arguments unchanged. No server was started, so this shows registration only.
+
+No tool call was tried in Agy. For the skills the packs ship, on 2026-12-25: with
 their folders in a project's own skill folder, Claude Code 2.1.358 and Codex
 0.167.1 listed them from a link, and Agy 1.6.4 from a copy but not a link. The
 folders under `HOME` were not tried.
