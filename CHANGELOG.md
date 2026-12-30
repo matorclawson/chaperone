@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- The README no longer gives an `openpassword secret exec` recipe for a server
+  that needs a key: it leaves the raw key in the server's environment. There is
+  no replacement until OpenPassword has an API proxy.
+- A test runs `examples/openpassword-mcp.yaml` in front of a stand-in broker that
+  puts made-up secrets in results, errors and stderr, and finds none of them in
+  what the client gets, on stderr or in the receipt log. Redaction is heuristic:
+  this covers those shapes, not every secret.
 - `examples/openpassword-mcp.yaml` and the README show Chaperone in front of
   `openpassword mcp`, so that no upstream secret reaches the agent's side. Run
   without a broker only.

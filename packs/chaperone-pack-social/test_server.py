@@ -88,6 +88,28 @@ class Upload(Root):
         return ledger.status(os.environ["CHAPERONE_SOCIAL_LEDGER"],
                              self.args["idempotency_key"])["state"]
 
+    def test_no_failure_repeats_a_credential(self):
+        secret = "made-up-credential-7Qx"
+        for stage in ("token", "start", "put"):
+            for error in (OSError(secret), ValueError(secret), RuntimeError(secret)):
+                with self.subTest(stage=stage, error=type(error).__name__):
+                    self.network(**{stage: error})
+                    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "youtube_upload", "arguments": dict(
+                            self.args, idempotency_key=f"{stage}-{type(error).__name__}")}}
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.dict(os.environ, dict.fromkeys(server.SECRETS, secret)), \
+                            mock.patch.object(sys, "stdin", io.StringIO(json.dumps(call) + "\n")), \
+                            mock.patch.object(sys, "stdout", out), \
+                            mock.patch.object(sys, "stderr", err):
+                        try:
+                            server.main()
+                        except SystemExit:
+                            pass
+                    # It failed out loud, one way or the other.
+                    self.assertTrue(out.getvalue() or err.getvalue())
+                    self.assertNotIn(secret, out.getvalue() + err.getvalue())
+
     def test_a_repeat_returns_the_result_without_sending(self):
         self.network()
         first = self.upload()

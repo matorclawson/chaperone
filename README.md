@@ -184,26 +184,12 @@ Chaperone, `whoami` reached it, `invoke` was refused for want of a terminal to
 ask on, an unlisted `server__tool` name was denied, and the receipts verified. No
 call has reached a broker.
 
-A server that needs the value itself can be started by OpenPassword, after its
-owner approves. This does put the secret in the server's environment:
-
-```sh
-openpassword secret exec --agent my-agent --secret API_KEY=my-api-key \
-  --purpose "run the mail MCP server" -- \
-  chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server
-```
-
-- The server gets the value; the model does not. Redaction of results still
-  applies, and is heuristic: a server that echoes its secret may not be caught.
-- Waiting for approval is reported on stderr and leaves the MCP stream clean. A
-  client with a short start-up timeout may give up first. Without approval
-  within `--wait`, nothing starts.
-- The running server keeps the value after the grant expires or is revoked,
-  until it exits.
-- This is optional. Any other way of setting the environment works too.
-
-This rests on `openpassword secret exec` 0.5.11 passing stdin and stdout through,
-as its maintainer reports from the source. It has not been run end to end here.
+A stdio server that must hold a provider's key itself cannot be set up this way
+yet. It waits on an OpenPassword API proxy, which is
+[proposed](docs/openpassword-proxy-contract.md) and not built. `openpassword
+secret exec` is no substitute: it puts the raw value in the server's
+environment, where it stays until the server exits, even after the grant is
+revoked.
 
 ## Secrets from the macOS Keychain
 
@@ -222,7 +208,8 @@ chaperone wrap-mcp --policy chaperone.yaml -- /bin/sh -c '
 - Once `security` is allowed to read an item, so is anything else run by you that
   calls it. This keeps the value out of files and the command line, not away
   from the agent's own shell.
-- As above, redaction of results is heuristic.
+- The server gets the value and the model does not. Redaction of results is
+  heuristic: a server that echoes its secret may not be caught.
 
 The shell wrapper was tried with a stand-in for `security`; it has not been run
 against a real Keychain item here.
