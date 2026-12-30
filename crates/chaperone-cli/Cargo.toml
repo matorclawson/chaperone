@@ -12,7 +12,7 @@ name = "chaperone"
 path = "src/main.rs"
 
 [dependencies]
-chaperone-core = { path = "../chaperone-core", version = "0.0.3" }
+chaperone-core = { path = "../chaperone-core", version = "0.0.4" }
 
 [lints]
 workspace = true
