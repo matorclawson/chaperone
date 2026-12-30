@@ -28,6 +28,10 @@
   its skill, and the studio media pack's `recraft_balance`, which was refused for
   want of a key before any request. No other pack tool has been called that way,
   nothing has been published, and Agy has made no tool call.
+- The Dostoevsky sink has now been run by hand, on macOS, against the gateway
+  build released as `v0.6.0-alpha.2`, on loopback over `http` and over `https`
+  with a self-signed certificate. `sink.py` is unchanged. Retention was not
+  tried, and there is no `v0.6.0` GA build to try. See its README.
 
 ## v0.0.3 (2026-12-27)
 
