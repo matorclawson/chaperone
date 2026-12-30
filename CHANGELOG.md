@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The studio media pack's README no longer gives an `openpassword secret exec`
+  recipe either. Its keys come from the environment or the macOS Keychain.
 - The README no longer gives an `openpassword secret exec` recipe for a server
   that needs a key: it leaves the raw key in the server's environment. There is
   no replacement until OpenPassword has an API proxy.

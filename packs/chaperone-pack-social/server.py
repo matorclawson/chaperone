@@ -79,7 +79,7 @@ def refusal(error):
 
 
 def secret(account, name):
-    """From the environment, as `openpassword secret exec` sets it, or the Keychain."""
+    """From the environment, or else the Keychain."""
     value = os.environ.get(name)
     if value:
         return value

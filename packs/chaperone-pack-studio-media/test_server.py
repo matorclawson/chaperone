@@ -212,6 +212,16 @@ class Media(Root):
         self.assertEqual(self.sent, [])
         self.assertEqual((self.root / "taken.svg").read_bytes(), b"keep")
 
+    def test_an_argument_the_schema_does_not_name_is_refused(self):
+        self.providers()
+        for schema in server.schemas():
+            self.assertIs(schema["inputSchema"]["additionalProperties"], False)
+            args = dict.fromkeys(schema["inputSchema"]["required"], "x")
+            failed, text = self.tool(schema["name"], **args, api_key=KEY)
+            self.assertEqual((failed, text), (True, "missing or unknown argument"))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_a_hard_linked_input_is_refused(self):
         outside = self.root.parent / "secret.png"
         outside.write_bytes(b"secret")

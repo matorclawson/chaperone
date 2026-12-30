@@ -2,7 +2,7 @@
 
     python3 launch.py [provider ...]
 
-A key already set, as `openpassword secret exec` sets it, is kept. Each other
+A key already set in the environment is kept. Each other
 key of the named providers (all of them by default) is read from the Keychain
 item whose service is its variable name prefixed with `ducktyper.`. No file is
 read for a key.
