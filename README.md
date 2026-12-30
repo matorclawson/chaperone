@@ -3,7 +3,7 @@
 A fail-closed boundary for agent tool calls: put it under an existing MCP
 server, skill or tool without rewriting it.
 
-**Status: early (`v0.0.3`).** What it does and what has not been shown are in
+**Status: early (`v0.0.4`).** What it does and what has not been shown are in
 [CHANGELOG.md](CHANGELOG.md).
 
 ```sh

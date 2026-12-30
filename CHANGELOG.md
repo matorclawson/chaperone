@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## v0.0.4 (2026-12-30)
+
+Still built from source.
+
 - The studio media pack's README no longer gives an `openpassword secret exec`
   recipe either. Its keys come from the environment or the macOS Keychain.
 - The README no longer gives an `openpassword secret exec` recipe for a server
@@ -32,6 +36,21 @@
   build released as `v0.6.0-alpha.2`, on loopback over `http` and over `https`
   with a self-signed certificate. `sink.py` is unchanged. Retention was not
   tried, and there is no `v0.6.0` GA build to try. See its README.
+- Tests check that each shipped pack policy names exactly the tools its server
+  serves.
+- The README's `claude mcp add` and `codex mcp add` commands were run, and it now
+  says what they showed.
+
+### Not yet shown
+
+- No `openpassword mcp` call has gone through Chaperone with a real broker.
+- The cost fields and header come from the providers' documentation; no live
+  call has been made. The connectors have run against a faked network only.
+- `upgrade --check` has not been run on Linux, or against a newer release than
+  its own.
+- Agy has made no tool call.
+- Signed approval has not been tried with two users on macOS.
+- The gate is not a sandbox. See "Limits" in `README.md`.
 
 ## v0.0.3 (2026-12-27)
 
