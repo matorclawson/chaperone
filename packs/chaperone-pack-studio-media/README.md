@@ -64,16 +64,9 @@ other method waits for the owner to approve that exact request. A grant bound to
 an enrolled computer sends at most 64 KiB a call,
 counting the whole encoded request, so a file in it must be smaller.
 
-`openpassword secret exec` keeps a key out of files and asks its owner first,
-but it hands the raw key to the process, and revoking the approval afterwards
-does not take the key back. To start Chaperone that way:
-
-```sh
-openpassword secret exec --agent my-agent --secret RIME_API_KEY=my-rime-key \
-  --purpose "speak an episode" -- \
-  chaperone wrap-mcp --receipts-v2 --share-caps --policy chaperone.yaml -- \
-  python3 /absolute/path/to/launch.py rime
-```
+`openpassword secret exec` is no substitute: it puts the raw key in the
+server's environment, where it stays until the server exits, even after the
+grant is revoked.
 
 ## As an agent skill
 
