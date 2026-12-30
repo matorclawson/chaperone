@@ -88,6 +88,38 @@ class Upload(Root):
         return ledger.status(os.environ["CHAPERONE_SOCIAL_LEDGER"],
                              self.args["idempotency_key"])["state"]
 
+    def test_no_failure_repeats_a_credential(self):
+        secret = "made-up-credential-7Qx"
+        for stage in ("token", "start", "put"):
+            for error in (OSError(secret), ValueError(secret), RuntimeError(secret)):
+                with self.subTest(stage=stage, error=type(error).__name__):
+                    self.network(**{stage: error})
+                    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "youtube_upload", "arguments": dict(
+                            self.args, idempotency_key=f"{stage}-{type(error).__name__}")}}
+                    out, err, code = io.StringIO(), io.StringIO(), None
+                    with mock.patch.dict(os.environ, dict.fromkeys(server.SECRETS, secret)), \
+                            mock.patch.object(sys, "stdin", io.StringIO(json.dumps(call) + "\n")), \
+                            mock.patch.object(sys, "stdout", out), \
+                            mock.patch.object(sys, "stderr", err):
+                        try:
+                            server.main()
+                        except SystemExit as exit_:
+                            code = exit_.code
+                    # Each stage was reached and failed as it should.
+                    self.assertEqual(self.sent, ["TOKEN", "GET", "POST", "PUT"][
+                        :{"token": 1, "start": 3, "put": 4}[stage]])
+                    # An unforeseen error ends the server: during the upload, or
+                    # before the publish handler is in place.
+                    if stage == "put" or (stage == "token" and type(error) is RuntimeError):
+                        self.assertEqual((code, out.getvalue()), (1, ""))
+                        self.assertIn("social: ", err.getvalue())
+                    else:
+                        reply = json.loads(out.getvalue())["result"]
+                        self.assertTrue(reply["isError"])
+                        self.assertIn("not_started", reply["content"][0]["text"])
+                    self.assertNotIn(secret, out.getvalue() + err.getvalue())
+
     def test_a_repeat_returns_the_result_without_sending(self):
         self.network()
         first = self.upload()
