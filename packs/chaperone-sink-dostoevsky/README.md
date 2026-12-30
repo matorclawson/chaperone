@@ -20,4 +20,11 @@ also run by hand against the Rust gateway built from Dostoevsky `cd359f5`, on
 loopback with a new journal. The three receipts of
 `contracts/chaperone-v1/fixtures/receipts.jsonl` read back byte for byte. Sending
 the log again, before and after a gateway restart, added nothing, and a wrong
-token was refused with status 401. TLS, a longer log and retention were not tried.
+token was refused with status 401.
+
+A log of 5000 receipts (2.5 MB, all denials) was also sent to the same build, over
+`http` and over `https` with a self-signed certificate trusted through
+`SSL_CERT_FILE`. Each first send took about 18.5 seconds on an Apple silicon Mac,
+and each resend under a second with the journal no larger. The records stored over
+`http` read back identical and in order. Without `SSL_CERT_FILE` the certificate
+was refused and nothing was sent. Retention was not tried.
