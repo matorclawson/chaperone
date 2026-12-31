@@ -6,6 +6,15 @@ server, skill or tool without rewriting it.
 **Status: early (`v0.0.4`).** What it does and what has not been shown are in
 [CHANGELOG.md](CHANGELOG.md).
 
+Install with Homebrew. The formula builds the tagged release from source, so
+it installs Rust to build with:
+
+```sh
+brew install rodriveracom/tap/chaperone
+```
+
+Then put it in front of a server:
+
 ```sh
 chaperone wrap-mcp --policy chaperone.yaml -- npx some-mcp-server
 ```

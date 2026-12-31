@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The README gives the Homebrew install line.
+
 ## v0.0.4 (2026-12-30)
 
 Still built from source.
