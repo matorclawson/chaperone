@@ -1,5 +1,7 @@
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -112,6 +114,43 @@ class Sink(unittest.TestCase):
         for url in ("http://example.com", "http://10.0.0.1:8787", "ftp://127.0.0.1"):
             with self.assertRaises(sink.SinkError):
                 sink.connect(url)
+
+    def command(self, log, token="secret"):
+        environment = {k: v for k, v in os.environ.items() if k != "DOSTOEVSKY_TOKEN"}
+        if token is not None:
+            environment["DOSTOEVSKY_TOKEN"] = token
+        return subprocess.run(
+            [sys.executable, "-B", sink.__file__, str(log), "--url", self.url, "--chaperone", BINARY],
+            capture_output=True, text=True, env=environment, timeout=60,
+        )
+
+    def test_the_command_reports_what_was_acknowledged(self):
+        done = self.command(LOG)
+        self.assertEqual((done.returncode, done.stdout), (0, "ok: 3 receipt(s) acknowledged\n"))
+        self.assertEqual({seen[1]["topic"] for seen in Gateway.seen}, {"chaperone-receipts"})
+
+    def test_the_command_needs_a_token_in_the_environment(self):
+        for token in (None, ""):
+            done = self.command(LOG, token)
+            self.assertEqual((done.returncode, done.stderr), (1, "set DOSTOEVSKY_TOKEN\n"))
+        self.assertEqual(Gateway.seen, [])
+
+    def test_the_command_fails_without_printing_the_token(self):
+        Gateway.status = 401
+        for log, reason in ((LOG, "status 401"), (LOG.with_name("absent.jsonl"), "absent.jsonl")):
+            done = self.command(log)
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            self.assertTrue(done.stderr.startswith("sink failed: "), done.stderr)
+            self.assertIn(reason, done.stderr)
+            self.assertNotIn("secret", done.stderr)
+        self.assertEqual(len(Gateway.seen), 1)
+
+    def test_an_empty_log_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty = pathlib.Path(folder) / "empty.jsonl"
+            empty.write_bytes(b"")
+            self.assertEqual(sink.ship(empty, self.url, "t", "token", BINARY), 0)
+        self.assertEqual(Gateway.seen, [])
 
 
 if __name__ == "__main__":
