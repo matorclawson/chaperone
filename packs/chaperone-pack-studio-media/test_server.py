@@ -1,9 +1,11 @@
+import contextlib
 import io
 import json
 import os
 import re
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import socket
 import sys
@@ -479,8 +481,15 @@ class SkillCommand(unittest.TestCase):
             # stdin stays open until the call is answered: once it closes, Chaperone
             # gives the server only a few seconds, and a slow machine can need more.
             ran = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            limit = threading.Timer(60, ran.kill)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+
+            def stop():
+                # The whole group: killing Chaperone alone would leave the server running.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(ran.pid, signal.SIGKILL)
+
+            limit = threading.Timer(60, stop)
             limit.start()
             answers = {}
             try:
@@ -494,7 +503,9 @@ class SkillCommand(unittest.TestCase):
                 _, errors = ran.communicate()
             finally:
                 limit.cancel()
-                ran.kill()
+                stop()
+                with ran:  # closes the pipes and reaps
+                    pass
             self.assertIn(2, answers, errors)
             result = answers[2]["result"]
             self.assertTrue(result.get("isError"), result)
