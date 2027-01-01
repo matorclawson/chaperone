@@ -222,6 +222,21 @@ class Media(Root):
         self.assertEqual(self.sent, [])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_no_tool_takes_a_missing_or_mistyped_argument(self):
+        self.providers()
+        dummy = {"string": "x", "number": 1}
+        for name, (_, _, required, optional) in server.TOOLS.items():
+            kinds = {**required, **optional, "out": server.TEXT}
+            whole = {arg: dummy[kinds[arg]["type"]] for arg in [*required, "out"]}
+            bad = [{k: v for k, v in whole.items() if k != missing} for missing in whole]
+            bad += [dict(whole, **{arg: True}) for arg in kinds]
+            for args in bad:
+                failed, reason = self.tool(name, **args)
+                self.assertTrue(failed, (name, args))
+                self.assertRegex(reason, "missing or unknown argument|has the wrong type", name)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_a_hard_linked_input_is_refused(self):
         outside = self.root.parent / "secret.png"
         outside.write_bytes(b"secret")
