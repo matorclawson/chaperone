@@ -1,3 +1,4 @@
+import contextlib
 import email.message
 import hashlib
 import io
@@ -6,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -595,11 +597,35 @@ class SkillCommand(unittest.TestCase):
                     "name": "publish_status", "arguments": {"idempotency_key": "never-used"}}},
             ]
             # A home of its own, for the receipts and the shared counts.
-            ran = subprocess.run(
-                command, input="".join(json.dumps(r) + "\n" for r in requests),
-                env=env, capture_output=True, text=True, timeout=60)
-            answers = {a.get("id"): a for a in map(json.loads, ran.stdout.splitlines())}
-            self.assertIn(2, answers, ran.stderr)
+            # stdin stays open until the call is answered: once it closes, Chaperone
+            # gives the server only a few seconds, and a slow machine can need more.
+            ran = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+
+            def stop():
+                # The whole group: killing Chaperone alone would leave the server running.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(ran.pid, signal.SIGKILL)
+
+            limit = threading.Timer(60, stop)
+            limit.start()
+            answers = {}
+            try:
+                ran.stdin.write("".join(json.dumps(r) + "\n" for r in requests))
+                ran.stdin.flush()
+                for line in ran.stdout:
+                    answer = json.loads(line)
+                    answers[answer.get("id")] = answer
+                    if 2 in answers:
+                        break
+                _, errors = ran.communicate()
+            finally:
+                limit.cancel()
+                stop()
+                with ran:  # closes the pipes and reaps
+                    pass
+            self.assertIn(2, answers, errors)
             result = answers[2]["result"]
             self.assertFalse(result.get("isError"), result)
             self.assertIn("not_started", result["content"][0]["text"])
