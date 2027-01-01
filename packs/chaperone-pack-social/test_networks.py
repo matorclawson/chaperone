@@ -66,6 +66,14 @@ class Network(Root):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def stops(self, routes, publishes, call):
+        """The call is given up before the request that publishes."""
+        self.network(routes)
+        result = call()
+        self.assertEqual(result["state"], "not_started", result)
+        self.assertNotIn(publishes, [sent[1] for sent in self.sent])
+        return result
+
     def post(self, tool, key="k1", **fields):
         target = {"x_post": {"user_id": "42"}, "instagram_publish": {"user_id": "17"},
                   "linkedin_post": {"author": "urn:li:organization:5"},
@@ -145,6 +153,20 @@ class Bluesky(Network):
             self.assertEqual(self.post("bluesky_post", f"lost{number}", text="hi")["state"],
                              "unknown")
 
+    def test_a_missing_session_or_blob_posts_nothing(self):
+        def call():
+            return self.post("bluesky_post", text="hi", media=["a.png"],
+                             media_sha256=[digest(PNG)])
+
+        for part, answer in (("createSession", reply({"did": DID})),
+                             ("uploadBlob", reply({})),
+                             ("uploadBlob", reply({"blob": "cid"})),
+                             ("uploadBlob", reply([1])),
+                             ("uploadBlob", (reply()[0], b"<html>"))):
+            self.stops([(part, answer)] + BSKY_ROUTES, bluesky.RECORD, call)
+        self.network(BSKY_ROUTES)
+        self.assertEqual(call()["state"], "published")
+
     def test_another_accounts_password_uploads_nothing(self):
         self.network(BSKY_ROUTES)
         result = self.post("bluesky_post", text="hi", did="did:plc:other",
@@ -202,6 +224,20 @@ class X(Network):
             self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
         self.network(X_ROUTES)
         self.assertEqual(self.post("x_post", **args)["state"], "published")
+
+    def test_media_that_x_does_not_take_or_finish_is_not_posted(self):
+        def call():
+            return self.post("x_post", text="hi", media=["v.mp4"], media_sha256=[digest(MP4)])
+
+        unnamed = reply({"data": {"id": "../900"}})
+        self.stops([("initialize", unnamed)] + X_ROUTES, x.POSTS, call)
+        self.assertFalse([s for s in self.sent if "/append" in s[1]])
+        for state in ("failed", "pending"):
+            info = reply({"data": {"processing_info": {"state": state}}})
+            self.stops([("/finalize", info), ("command=STATUS", info)] + X_ROUTES,
+                       x.POSTS, call)
+            asked = [s for s in self.sent if "command=STATUS" in s[1]]
+            self.assertEqual(len(asked), 0 if state == "failed" else x.POLL_LIMIT, state)
 
     def test_a_file_edited_after_the_check_is_not_what_goes_up(self):
         self.network(X_ROUTES)
@@ -310,6 +346,35 @@ class LinkedIn(Network):
         self.assertEqual(result["state"], "not_started")
         self.assertEqual(len(self.sent), 1)
 
+    def test_an_upload_that_linkedin_garbles_is_not_posted(self):
+        def call():
+            return self.post("linkedin_post", text="hi", media=["v.mp4"],
+                             media_sha256=[digest(MP4)])
+
+        def parts(*instructions):
+            return ("videos?action=initialize", reply({"value": {
+                "video": "urn:li:video:V1", "uploadInstructions": list(instructions)}}))
+
+        def part(first, last):
+            return {"firstByte": first, "lastByte": last,
+                    "uploadUrl": "https://www.linkedin.com/up/0"}
+
+        end = len(MP4) - 1
+        # Instructions that do not fit the file: none of it is sent.
+        unnamed = reply({"value": {"video": "V1", "uploadInstructions": [part(0, end)]}})
+        for route in (parts(), parts("part"), parts(part(1, end)), parts(part(0, end + 1)),
+                      parts(part(0, str(end))), ("videos?action=initialize", unnamed)):
+            self.stops([route] + self.routes(), f"{linkedin.API}/posts", call)
+            self.assertFalse([s for s in self.sent if "/up/" in s[1]], route)
+        for route in (parts(part(0, end - 1)), ("/up/", reply()),
+                      ("videos/urn", reply({"status": "PROCESSING_FAILED"})),
+                      ("videos/urn", reply({"status": "PROCESSING"}))):
+            self.stops([route] + self.routes(), f"{linkedin.API}/posts", call)
+        asked = [s for s in self.sent if "videos/urn" in s[1]]
+        self.assertEqual(len(asked), linkedin.POLL_LIMIT)
+        self.network(self.routes())
+        self.assertEqual(call()["state"], "published")
+
     def test_a_changed_author_setting_sends_nothing(self):
         self.network([])
         with mock.patch.dict(os.environ, {"LINKEDIN_AUTHOR": "urn:li:organization:6"}):
@@ -367,6 +432,21 @@ class Instagram(Network):
         with mock.patch.object(server, "send", edit):
             self.assertEqual(self.reel()["state"], "published")
         self.assertEqual(self.sent[1][3], MP4)
+
+    def test_a_video_instagram_does_not_take_or_finish_is_not_published(self):
+        publishes = f"{instagram.GRAPH}/17/media_publish"
+        address = "https://rupload.facebook.com/u/55"
+        for body in ({"uri": address}, {"id": "../55", "uri": address}, {"id": "55"},
+                     {"id": "55", "uri": "https://facebook.com.example.org/u/55"},
+                     {"id": "55", "uri": "http://rupload.facebook.com/u/55"}):
+            self.stops([("upload_type", reply(body))] + self.ROUTES, publishes, self.reel)
+            self.assertEqual(len(self.sent), 1, body)
+        self.stops([("rupload", reply({"success": "true"}))] + self.ROUTES,
+                   publishes, self.reel)
+        waiting = reply({"status_code": "IN_PROGRESS"})
+        self.stops([("status_code", waiting)] + self.ROUTES, publishes, self.reel)
+        asked = [s for s in self.sent if "status_code" in s[1]]
+        self.assertEqual(len(asked), instagram.POLL_LIMIT)
 
     def test_a_changed_user_setting_sends_nothing(self):
         self.network([])
