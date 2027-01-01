@@ -1,6 +1,5 @@
 import os
 import pathlib
-import socket
 import tempfile
 import threading
 import unittest
@@ -82,13 +81,13 @@ class Sink(unittest.TestCase):
         self.assertEqual(len(Gateway.seen), 1)
 
     def test_an_unreachable_gateway_is_reported_without_the_token(self):
-        # A port that was just free, so nothing is listening on it.
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            url = f"http://127.0.0.1:{free.getsockname()[1]}"
-        with self.assertRaisesRegex(sink.SinkError, "cannot publish after 0 receipts") as raised:
-            sink.ship(LOG, url, "t", "secret", BINARY)
+        refused = mock.patch.object(
+            sink.http.client.HTTPConnection, "connect", side_effect=ConnectionRefusedError
+        )
+        with refused, self.assertRaisesRegex(sink.SinkError, "cannot publish after 0 receipts") as raised:
+            sink.ship(LOG, self.url, "t", "secret", BINARY)
         self.assertNotIn("secret", str(raised.exception))
+        self.assertEqual(Gateway.seen, [])
 
     def test_a_bad_token_or_url_is_refused_without_being_repeated(self):
         for token in ("", "secret\nvalue", "secret value", "secret\u00e9"):
