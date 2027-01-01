@@ -100,6 +100,36 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 post.record({"state": "unknown"})
 
+    def settle_refused(self, *args):
+        """The exit status and message of a `settle` that is refused."""
+        errors = io.StringIO()
+        with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(errors):
+            ledger.main(["--db", str(self.db), "settle", *args])
+        return stopped.exception.code, errors.getvalue()
+
+    def test_settling_as_failed_keeps_the_key_from_being_sent_again(self):
+        self.claim()
+        ledger.main(["--db", str(self.db), "settle", "k1", "failed"])
+        self.assertEqual(self.claim(), {"state": "failed", "reason": "settled_by_operator"})
+
+    def test_published_cannot_be_settled_without_the_remote_id(self):
+        self.claim()
+        code, errors = self.settle_refused("k1", "published")
+        self.assertEqual(code, 2)
+        self.assertIn("published needs --remote-id", errors)
+        self.assertEqual(ledger.status(self.db, "k1")["state"], "unknown")
+
+    def test_only_an_open_claim_can_be_settled(self):
+        # A key nobody claimed, then one that already has its outcome.
+        code, errors = self.settle_refused("k1", "failed")
+        self.assertEqual((code, errors), (1, "no open claim for this key\n"))
+        self.assertEqual(ledger.status(self.db, "k1"), {"state": "not_started"})
+        self.claim()
+        self.settle()
+        code, errors = self.settle_refused("k1", "failed")
+        self.assertEqual((code, errors), (1, "no open claim for this key\n"))
+        self.assertEqual(ledger.status(self.db, "k1"), {"state": "published", "remote_id": "9"})
+
 
 if __name__ == "__main__":
     unittest.main()
