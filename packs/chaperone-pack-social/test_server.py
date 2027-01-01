@@ -280,6 +280,19 @@ class Upload(Root):
             self.assertEqual(self.upload(**changes)["state"], "not_started", changes)
         self.assertEqual(self.sent, [])
 
+    def test_no_tool_takes_a_missing_or_unknown_field(self):
+        self.network()
+        dummy = {"string": "x", "boolean": True, "array": []}
+        for name, (_, _, fields, required) in server.TOOLS.items():
+            whole = {field: dummy[fields[field]["type"]] for field in required}
+            short = dict(list(whole.items())[1:])
+            for args in (None, short, dict(whole, extra="1")):
+                outcome, failed = server.call(name, args)
+                self.assertTrue(failed, (name, args))
+                self.assertRegex(outcome["reason"],
+                                 "missing or unknown field|takes idempotency_key", name)
+        self.assertEqual(self.sent, [])
+
 
 THUMBNAIL_SET = b'{"kind":"youtube#thumbnailSetResponse","items":[{}]}'
 
