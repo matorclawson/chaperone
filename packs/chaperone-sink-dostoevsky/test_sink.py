@@ -18,6 +18,7 @@ class Gateway(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen = []
     status = 200
+    offset = "1"
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -28,7 +29,8 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_header("Location", "http://192.0.2.1/")
         else:
             self.send_header("Dostoevsky-Partition", "0")
-            self.send_header("Dostoevsky-Offset", "1")
+            if type(self).offset is not None:
+                self.send_header("Dostoevsky-Offset", type(self).offset)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -39,7 +41,7 @@ class Gateway(BaseHTTPRequestHandler):
 @unittest.skipUnless(BINARY, "CHAPERONE_BIN is not set")
 class Sink(unittest.TestCase):
     def setUp(self):
-        Gateway.seen, Gateway.status = [], 200
+        Gateway.seen, Gateway.status, Gateway.offset = [], 200, "1"
         server = HTTPServer(("127.0.0.1", 0), Gateway)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -71,6 +73,21 @@ class Sink(unittest.TestCase):
             with self.assertRaisesRegex(sink.SinkError, str(status)):
                 sink.ship(LOG, self.url, "t", "token", BINARY)
             self.assertEqual(len(Gateway.seen), 1)
+
+    def test_a_success_without_an_offset_is_not_an_acknowledgement(self):
+        Gateway.offset = None
+        with self.assertRaisesRegex(sink.SinkError, "status 200 after 0 receipts"):
+            sink.ship(LOG, self.url, "t", "token", BINARY)
+        self.assertEqual(len(Gateway.seen), 1)
+
+    def test_an_unreachable_gateway_is_reported_without_the_token(self):
+        refused = mock.patch.object(
+            sink.http.client.HTTPConnection, "connect", side_effect=ConnectionRefusedError
+        )
+        with refused, self.assertRaisesRegex(sink.SinkError, "cannot publish after 0 receipts") as raised:
+            sink.ship(LOG, self.url, "t", "secret", BINARY)
+        self.assertNotIn("secret", str(raised.exception))
+        self.assertEqual(Gateway.seen, [])
 
     def test_a_bad_token_or_url_is_refused_without_being_repeated(self):
         for token in ("", "secret\nvalue", "secret value", "secret\u00e9"):
