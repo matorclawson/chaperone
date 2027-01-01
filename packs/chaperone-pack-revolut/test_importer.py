@@ -5,6 +5,8 @@ from itertools import permutations
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -99,3 +101,59 @@ class RevolutImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "transaction-page schema"):
             import_pages(self.db, [page])
         self.assertEqual(stored(self.db), snapshot)
+
+    def test_empty_batch_is_refused_and_changes_nothing(self):
+        import_pages(self.db, self.pages)
+        snapshot = stored(self.db)
+        with self.assertRaisesRegex(ValueError, "at least one page"):
+            import_pages(self.db, [])
+        self.assertEqual(stored(self.db), snapshot)
+
+    def test_a_bad_later_page_rolls_back_the_pages_before_it(self):
+        import_pages(self.db, self.pages[:1])
+        snapshot = stored(self.db)
+        bad = deepcopy(self.pages[2])
+        del bad["observed_at"]
+        with self.assertRaisesRegex(ValueError, "page 2 does not match"):
+            import_pages(self.db, [self.pages[1], bad])
+        self.assertEqual(stored(self.db), snapshot)
+
+    def test_checkpoint_keeps_the_first_sorting_spelling_of_one_instant(self):
+        plain, offset = deepcopy(self.pages[0]), deepcopy(self.pages[0])
+        plain["observed_at"] = "2026-03-04T09:00:00Z"
+        offset["observed_at"] = "2026-03-04T10:00:00+01:00"
+        for index, order in enumerate([(plain, offset), (offset, plain)]):
+            with self.subTest(order=index):
+                db = self.directory / f"tie-{index}.sqlite3"
+                self.assertEqual(import_pages(db, order).checkpoint, plain["observed_at"])
+
+    def cli(self, *paths):
+        return subprocess.run(
+            [sys.executable, "-B", str(FIXTURES.parent / "importer.py"), "--db", str(self.db),
+             *map(str, paths)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_command_prints_the_projection_and_reports_failures(self):
+        pages = [FIXTURES / f"page-{n}.json" for n in (1, 2, 3)]
+        done = self.cli(*pages)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(json.loads(done.stdout), load("expected"))
+        snapshot = stored(self.db)
+        broken = self.directory / "broken.json"
+        broken.write_text("{", encoding="utf-8")
+        wrong = self.directory / "wrong.json"
+        wrong.write_text("{}", encoding="utf-8")
+        failures = {
+            "missing file": (self.directory / "absent.json", "absent.json"),
+            "not JSON": (broken, "Expecting"),
+            "wrong shape": (wrong, "transaction-page schema"),
+            "conflict": (FIXTURES / "conflict-page.json", "conflicting version of tx-card"),
+        }
+        for name, (path, reason) in failures.items():
+            with self.subTest(name):
+                failed = self.cli(*pages, path)
+                self.assertEqual((failed.returncode, failed.stdout), (1, ""))
+                self.assertTrue(failed.stderr.startswith("import failed: "), failed.stderr)
+                self.assertIn(reason, failed.stderr)
+                self.assertEqual(stored(self.db), snapshot)
