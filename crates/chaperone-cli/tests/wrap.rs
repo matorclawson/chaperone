@@ -416,3 +416,131 @@ fn a_v2_log_names_the_call_the_server_never_answered() {
     assert_eq!((report.uncertain.len(), report.unresolved.len()), (1, 0));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A directory holding a policy that allows nothing.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("chaperone-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("chaperone.yaml"), "version: 1\n").unwrap();
+    dir
+}
+
+fn wrap(dir: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+    command
+        .args(["wrap-mcp", "--policy"])
+        .arg(dir.join("chaperone.yaml"))
+        .arg("--receipts")
+        .arg(dir.join("receipts.jsonl"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn nothing_is_started_when_the_arguments_or_policy_are_refused() {
+    let dir = scratch("unstarted");
+    let started = dir.join("started");
+    let touch = ["--", "/usr/bin/touch", started.to_str().unwrap()];
+    let broken = dir.join("broken.yaml");
+    std::fs::write(&broken, "version: 2\n").unwrap();
+    let broken = broken.to_str().unwrap();
+    let policy = dir.join("chaperone.yaml");
+    let policy = policy.to_str().unwrap();
+    let absent = dir.join("absent.yaml");
+    let absent = absent.to_str().unwrap();
+    let cases: [&[&str]; 4] = [
+        &["--policy", broken],
+        &["--policy", absent],
+        &["--policy", policy, "--policy", policy],
+        &["--policy", policy, "--unknown"],
+    ];
+    for case in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .arg("wrap-mcp")
+            .args(case)
+            .arg("--receipts")
+            .arg(dir.join("receipts.jsonl"))
+            .args(touch)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .start()
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{case:?}");
+        assert!(!started.exists(), "{case:?} started the server");
+    }
+
+    // The same command does start when nothing is refused.
+    wrap(&dir).args(touch).start().wait_with_output().unwrap();
+    assert!(started.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_message_over_the_limit_ends_the_session() {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let oversized = format!("head -c {} /dev/zero; exec sleep 30", LIMIT + 1);
+    for (name, server, from_client) in [
+        ("big-client", "exec sleep 30", LIMIT + 1),
+        ("big-server", oversized.as_str(), 0),
+    ] {
+        let dir = scratch(name);
+        let mut child = wrap(&dir).args(["--", "/bin/sh", "-c", server]).start();
+        let mut stdin = child.stdin.take().unwrap();
+        // Held open until the exit, so that only the limit can end the session.
+        let writer = std::thread::spawn(move || {
+            // The process may stop reading before all of it is written.
+            let _ = stdin.write_all(&vec![b'a'; from_client]);
+            stdin
+        });
+        let out = child.wait_with_output().unwrap();
+        drop(writer.join().unwrap());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{name}: {stderr}");
+        assert!(
+            stderr.contains("a message is larger than 16 MiB"),
+            "{name}: {stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{name}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn private_keys_and_over_long_server_log_lines_are_withheld() {
+    let server = r#"
+echo before >&2
+echo '-----BEGIN OPENSSH PRIVATE KEY-----' >&2
+echo c2VjcmV0LWtleS1ib2R5 >&2
+echo '-----END OPENSSH PRIVATE KEY-----' >&2
+echo between >&2
+{ head -c 70000 /dev/zero | tr '\0' x; echo long-tail; } >&2
+echo after >&2
+cat >/dev/null
+"#;
+    let dir = scratch("withheld");
+    let mut child = wrap(&dir).args(["--", "/bin/sh", "-c", server]).start();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{stderr}");
+    for shown in [
+        "before",
+        "[REDACTED:private-key]",
+        "between",
+        "chaperone: withheld an over-long server log line",
+        "after",
+    ] {
+        assert!(
+            stderr.lines().any(|line| line == shown),
+            "{shown}: {stderr}"
+        );
+    }
+    for hidden in ["c2VjcmV0", "PRIVATE KEY-----", "xxxx", "long-tail"] {
+        assert!(!stderr.contains(hidden), "{hidden}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
