@@ -1,5 +1,7 @@
 use std::fs::{self, File};
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chaperone_core::breaker::{admit_shared, Breaker, Caps};
@@ -10,12 +12,27 @@ const CAPS: Caps = Caps {
     window: Duration::from_secs(60),
 };
 
-/// A new, empty directory, and the counts file to be kept in it.
-fn counts(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("chaperone-breaker-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir.join("counts")
+/// A new, empty directory for a counts file, removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir =
+            std::env::temp_dir().join(format!("chaperone-breaker-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn counts(&self) -> PathBuf {
+        self.0.join("counts")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn digest(c: char) -> String {
@@ -24,7 +41,8 @@ fn digest(c: char) -> String {
 
 #[test]
 fn each_cap_refuses_and_other_tools_keep_their_own() {
-    let file = counts("caps");
+    let dir = Dir::new("caps");
+    let file = dir.counts();
     let admit = |tool, key| admit_shared(&file, tool, &digest(key), CAPS).unwrap();
     assert!(admit("send", 'a'));
     assert!(admit("send", 'a'));
@@ -36,7 +54,8 @@ fn each_cap_refuses_and_other_tools_keep_their_own() {
 
 #[test]
 fn only_calls_inside_the_window_count() {
-    let file = counts("window");
+    let dir = Dir::new("window");
+    let file = dir.counts();
     let line = |at: u128| {
         let tool = chaperone_core::sha256::hex(b"send");
         format!("{at} {tool} {}\n", digest('a'))
@@ -50,7 +69,8 @@ fn only_calls_inside_the_window_count() {
 
 #[test]
 fn a_counts_file_that_cannot_be_read_in_full_admits_nothing() {
-    let file = counts("damaged");
+    let dir = Dir::new("damaged");
+    let file = dir.counts();
     let good = format!("0 {} {}\n", digest('a'), digest('b'));
     for text in [
         String::new(),
@@ -74,10 +94,18 @@ fn a_counts_file_that_cannot_be_read_in_full_admits_nothing() {
 
 #[test]
 fn a_lock_that_is_never_released_is_an_error() {
-    let file = counts("locked");
+    let dir = Dir::new("locked");
+    let file = dir.counts();
     let lock = File::create(file.with_extension("lock")).unwrap();
     lock.lock().unwrap();
-    let why = admit_shared(&file, "send", &digest('a'), CAPS).unwrap_err();
+    // Asked from another thread, so that a wait without end fails this test.
+    let (answer, answered) = mpsc::channel();
+    let asked = file.clone();
+    thread::spawn(move || answer.send(admit_shared(&asked, "send", &digest('a'), CAPS)));
+    let why = answered
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the breaker is still waiting for the lock")
+        .unwrap_err();
     assert!(why.to_string().contains("holds the lock"), "{why}");
     assert!(!file.exists());
 }
