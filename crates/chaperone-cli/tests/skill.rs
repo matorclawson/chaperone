@@ -234,6 +234,8 @@ fn only_names_every_harness_takes_are_written() {
     ] {
         let made = wrap(bad, "refused");
         assert_eq!(made.status.code(), Some(2), "{bad}: {made:?}");
+        let stderr = String::from_utf8_lossy(&made.stderr);
+        assert!(stderr.contains("is not a skill name"), "{bad}: {stderr}");
     }
     assert!(!dir.0.join("refused").exists());
 
