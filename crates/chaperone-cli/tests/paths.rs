@@ -20,6 +20,11 @@ const NEW_STATE: &str = if MACOS {
 } else {
     ".local/share/ac.zeo/chaperone"
 };
+const NEW_LOGS: &str = if MACOS {
+    "Library/Logs/ac.zeo/chaperone"
+} else {
+    ".local/state/ac.zeo/chaperone/logs"
+};
 /// One call of `say` in an hour, so a second one shows whether it was counted.
 const POLICY: &str = "version: 1\ndefault: deny\nlimits:\n  max_calls: 1\n  \
                       window_seconds: 3600\ntools:\n  say:\n    mode: allow-write\n";
@@ -259,6 +264,59 @@ fn migrating_refuses_a_linked_policy() {
         "{said}"
     );
     assert!(!policy_in(&home, NEW_CONFIG).exists());
+}
+
+#[test]
+fn migrating_copies_receipt_logs_and_replaces_none() {
+    let home = Home::new("receipts");
+    // Up to v0.0.3 the logs sat beside the counts.
+    home.write(&format!("{OLD_STATE}/receipts-1-1.jsonl"), "one");
+    home.write(&format!("{OLD_STATE}/receipts-2-2.jsonl"), "old two");
+    // On macOS that is still where logs go, so there is nothing to copy.
+    if !MACOS {
+        home.write(&format!("{NEW_LOGS}/receipts-2-2.jsonl"), "new two");
+    }
+
+    let out = home.chaperone(&["migrate-paths"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let read =
+        |dir: &str, name: &str| std::fs::read_to_string(home.0.join(dir).join(name)).unwrap();
+    assert_eq!(read(NEW_LOGS, "receipts-1-1.jsonl"), "one");
+    assert_eq!(read(OLD_STATE, "receipts-1-1.jsonl"), "one");
+    assert_eq!(read(OLD_STATE, "receipts-2-2.jsonl"), "old two");
+    if MACOS {
+        assert_eq!(said, "nothing to migrate\n");
+    } else {
+        assert_eq!(read(NEW_LOGS, "receipts-2-2.jsonl"), "new two");
+        assert!(said.contains("The old files are still there"), "{said}");
+    }
+}
+
+#[test]
+fn a_copy_that_fails_is_reported_and_leaves_nothing_behind() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new("unwritable");
+    let counts = format!("caps-{}", "a".repeat(64));
+    home.write(&format!("{OLD_STATE}/{counts}"), "counted");
+    let state = home.0.join(NEW_STATE);
+    std::fs::create_dir_all(&state).unwrap();
+    let mode = |mode| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let out = home.chaperone(&["migrate-paths"]);
+    mode(0o700).unwrap();
+
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("cannot copy "), "{said}");
+    assert!(said.contains(&counts), "{said}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(home.0.join(OLD_STATE).join(&counts)).unwrap(),
+        "counted"
+    );
 }
 
 #[test]
