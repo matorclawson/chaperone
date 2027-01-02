@@ -270,9 +270,15 @@ fn pending_requests_are_bounded() {
             &g.from_client(&format!(r#"{{"id":{id},"method":"ping"}}"#))
         ));
     }
-    assert!(!forwarded(
-        &g.from_client(r#"{"id":"more","method":"ping"}"#)
-    ));
+    let out = g.from_client(r#"{"id":"more","method":"ping"}"#);
+    let reply = Json::parse(&to_client(&out)).unwrap();
+    let error = reply.get("error").unwrap();
+    assert_eq!(error.get("code"), Some(&Json::Number("-32603".into())));
+    let message = error.get("message").and_then(Json::as_str).unwrap();
+    assert!(
+        message.contains("too many requests are waiting"),
+        "{message}"
+    );
 }
 
 #[test]
