@@ -440,9 +440,10 @@ fn wrap(dir: &std::path::Path) -> Command {
 
 #[test]
 fn nothing_is_started_when_the_arguments_or_policy_are_refused() {
+    // Starting this fails before `spawn` returns and is reported, so the error
+    // tells whether a start was attempted, with nothing to wait for.
+    const SERVER: &str = "/nonexistent/server";
     let dir = scratch("unstarted");
-    let started = dir.join("started");
-    let touch = ["--", "/usr/bin/touch", started.to_str().unwrap()];
     let broken = dir.join("broken.yaml");
     std::fs::write(&broken, "version: 2\n").unwrap();
     let broken = broken.to_str().unwrap();
@@ -450,32 +451,41 @@ fn nothing_is_started_when_the_arguments_or_policy_are_refused() {
     let policy = policy.to_str().unwrap();
     let absent = dir.join("absent.yaml");
     let absent = absent.to_str().unwrap();
-    let cases: [&[&str]; 4] = [
-        &["--policy", broken],
-        &["--policy", absent],
-        &["--policy", policy, "--policy", policy],
-        &["--policy", policy, "--unknown"],
-    ];
-    for case in cases {
+    let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
             .arg("wrap-mcp")
-            .args(case)
+            .args(args)
             .arg("--receipts")
             .arg(dir.join("receipts.jsonl"))
-            .args(touch)
+            .args(["--", SERVER])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .start()
             .wait_with_output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{case:?}");
-        assert!(!started.exists(), "{case:?} started the server");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        stderr
+    };
+    let cases: [(&[&str], &str); 4] = [
+        (&["--policy", broken], "version"),
+        (&["--policy", absent], "absent.yaml"),
+        (&["--policy", policy, "--policy", policy], "usage"),
+        (&["--policy", policy, "--unknown"], "usage"),
+    ];
+    for (args, why) in cases {
+        let stderr = run(args);
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+        assert!(!stderr.contains("cannot start"), "{args:?}: {stderr}");
     }
 
-    // The same command does start when nothing is refused.
-    wrap(&dir).args(touch).start().wait_with_output().unwrap();
-    assert!(started.exists());
+    // A start is attempted, and reported, when nothing is refused.
+    let stderr = run(&["--policy", policy]);
+    assert!(
+        stderr.contains("cannot start /nonexistent/server"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
