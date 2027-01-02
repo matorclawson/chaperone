@@ -291,4 +291,43 @@ mod tests {
         q.broken("bad");
         assert_eq!(q.next(None), Event::Broken("bad"));
     }
+
+    #[test]
+    fn one_line_of_the_byte_limit_fills_a_queue() {
+        let q = Queues::default();
+        q.received(Peer::Client, "c".repeat(MAX_BYTES));
+        assert!(!q.lock().client.has_room());
+        let soon = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(q.next(Some(soon)), Event::Client(_)));
+        assert!(q.lock().client.has_room());
+    }
+
+    #[test]
+    fn lines_to_the_server_are_dropped_past_twice_the_byte_limit() {
+        let q = Queues::default();
+        assert!(q.send_to_server("x".repeat(MAX_BYTES)));
+        assert!(q.send_to_server("x".repeat(MAX_BYTES)));
+        assert!(!q.send_to_server("x".into()));
+    }
+
+    #[test]
+    fn a_closed_writer_queue_is_drained_before_it_ends() {
+        let q = Queues::default();
+        assert!(q.send_to_server("a".into()));
+        assert!(q.send_to_server("b".into()));
+        q.close_outgoing();
+        // Drained on another thread, so that a drain that never ends fails.
+        let (drained, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || drained.send([q.outgoing(), q.outgoing(), q.outgoing()]));
+        let lines = result.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(lines, [Some("a".into()), Some("b".into()), None]);
+    }
+
+    #[test]
+    fn no_batch_goes_on_after_a_failure() {
+        let q = Queues::default();
+        q.received(Peer::Client, "c".into());
+        q.broken("bad");
+        assert_eq!(q.try_next(), None);
+    }
 }
