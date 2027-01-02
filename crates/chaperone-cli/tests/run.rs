@@ -434,3 +434,22 @@ fn a_signed_approval_stays_used_across_restarts() {
     let second = gate("second.jsonl");
     assert!(second.contains("has been used"), "{second}");
 }
+
+#[test]
+fn a_command_that_cannot_be_started_exits_127() {
+    let dir = Dir::new("no-command");
+    let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(["run", "--tool", "ok", "--receipts-v2", "--policy"])
+        .arg(dir.0.join("chaperone.yaml"))
+        .arg("--receipts")
+        .arg(dir.0.join("receipts.jsonl"))
+        .args(["--", "/nonexistent/command"])
+        .env("HOME", &dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(127), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot start /nonexistent/command"));
+    let log = std::fs::read_to_string(dir.0.join("receipts.jsonl")).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(last.contains(r#""outcome":"not-dispatched""#), "{last}");
+}

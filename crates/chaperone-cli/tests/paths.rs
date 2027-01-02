@@ -260,3 +260,23 @@ fn migrating_refuses_a_linked_policy() {
     );
     assert!(!policy_in(&home, NEW_CONFIG).exists());
 }
+
+#[test]
+fn a_home_that_is_unset_or_relative_is_refused() {
+    let dir = Home::new("no-home");
+    for value in [None, Some("here")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        command
+            .args(["run", "--tool", "say", "--", "/usr/bin/touch", "ran"])
+            .current_dir(&dir.0);
+        match value {
+            Some(home) => command.env("HOME", home),
+            None => command.env_remove("HOME"),
+        };
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{value:?}: {said}");
+        assert!(said.contains("HOME is not set"), "{value:?}: {said}");
+        assert!(!dir.0.join("ran").exists(), "{value:?}");
+    }
+}
