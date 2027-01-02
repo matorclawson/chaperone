@@ -291,4 +291,46 @@ mod tests {
         q.broken("bad");
         assert_eq!(q.next(None), Event::Broken("bad"));
     }
+
+    #[test]
+    fn one_line_of_the_byte_limit_fills_a_queue() {
+        let q = Arc::new(Queues::default());
+        q.received(Peer::Client, "c".repeat(MAX_BYTES));
+        let blocked = {
+            let q = q.clone();
+            std::thread::spawn(move || q.received(Peer::Client, "last".into()))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!blocked.is_finished());
+        q.next(None);
+        blocked.join().unwrap();
+        assert_eq!(q.next(None), Event::Client("last".into()));
+    }
+
+    #[test]
+    fn lines_to_the_server_are_dropped_past_twice_the_byte_limit() {
+        let q = Queues::default();
+        assert!(q.send_to_server("x".repeat(MAX_BYTES)));
+        assert!(q.send_to_server("x".repeat(MAX_BYTES)));
+        assert!(!q.send_to_server("x".into()));
+    }
+
+    #[test]
+    fn a_closed_writer_queue_is_drained_before_it_ends() {
+        let q = Queues::default();
+        assert!(q.send_to_server("a".into()));
+        assert!(q.send_to_server("b".into()));
+        q.close_outgoing();
+        assert_eq!(q.outgoing(), Some("a".into()));
+        assert_eq!(q.outgoing(), Some("b".into()));
+        assert_eq!(q.outgoing(), None);
+    }
+
+    #[test]
+    fn no_batch_goes_on_after_a_failure() {
+        let q = Queues::default();
+        q.received(Peer::Client, "c".into());
+        q.broken("bad");
+        assert_eq!(q.try_next(), None);
+    }
 }
