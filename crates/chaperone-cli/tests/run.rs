@@ -470,17 +470,23 @@ fn a_stream_over_the_capture_limit_is_withheld_whole() {
             String::from_utf8(out.stderr).unwrap(),
         )
     };
-    let withheld = "[chaperone: output over 8 MiB withheld]";
+    let withheld = "[chaperone: output over 8 MiB withheld]\n";
+    // `run` says where its receipts are, ahead of the command's stderr.
+    let notice = format!(
+        "chaperone: receipts in {}\n",
+        dir.0.join("receipts.jsonl").display()
+    );
 
     // At the limit the command's own text is still there, cut by the policy.
     let (stdout, _) = flood(MAX, "", ">&2");
-    assert!(stdout.starts_with("aaaa") && !stdout.contains(withheld));
+    assert!(stdout.starts_with("aaaa") && !stdout.contains(withheld.trim_end()));
 
+    // One byte over, the line saying so is all there is of that stream.
     let (stdout, stderr) = flood(MAX + 1, "", ">&2");
-    assert!(stdout.contains(withheld) && !stdout.contains("aaaa"));
-    assert!(stderr.contains("short"));
+    assert_eq!(stdout, withheld);
+    assert_eq!(stderr, format!("{notice}short\n"));
 
     let (stdout, stderr) = flood(MAX + 1, ">&2", "");
-    assert!(stderr.contains(withheld) && !stderr.contains("aaaa"));
-    assert!(stdout.contains("short"));
+    assert_eq!(stderr, format!("{notice}{withheld}"));
+    assert_eq!(stdout, "short\n");
 }
