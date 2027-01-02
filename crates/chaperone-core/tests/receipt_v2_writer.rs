@@ -170,3 +170,33 @@ fn a_log_takes_one_version() {
 fn attempt_ids_differ() {
     assert_ne!(new_attempt_id().unwrap(), new_attempt_id().unwrap());
 }
+
+#[test]
+fn a_refused_step_says_why_and_writes_nothing() {
+    let log = Temp::new("step-reasons");
+    let id = new_attempt_id().unwrap();
+    let mut w = ReceiptWriter::open_v2(&log.0).unwrap();
+    w.append_step(&step(&id, Outcome::Denied)).unwrap();
+    let head = w.head().clone();
+    let before = std::fs::read(&log.0).unwrap();
+
+    let fresh = new_attempt_id().unwrap();
+    let mut unnamed = step(&fresh, Outcome::Denied);
+    unnamed.tool = "";
+    for (bad, reason) in [
+        (step(&id, Outcome::Authorized), "invalid attempt transition"),
+        (
+            step(&fresh, Outcome::Completed(b"out")),
+            "fields do not match the outcome",
+        ),
+        (step("x", Outcome::Denied), "invalid attempt_id"),
+        (unnamed, "invalid tool"),
+    ] {
+        assert_eq!(
+            w.append_step(&bad).unwrap_err().to_string(),
+            format!("receipt refused: {reason}")
+        );
+    }
+    assert_eq!(w.head(), &head);
+    assert_eq!(std::fs::read(&log.0).unwrap(), before);
+}
