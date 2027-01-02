@@ -453,3 +453,40 @@ fn a_command_that_cannot_be_started_exits_127() {
     let last = log.lines().last().unwrap();
     assert!(last.contains(r#""outcome":"not-dispatched""#), "{last}");
 }
+
+/// A stream over 8 MiB is withheld whole: a cut could split a secret past
+/// recognition.
+#[test]
+fn a_stream_over_the_capture_limit_is_withheld_whole() {
+    const MAX: usize = 8 * 1024 * 1024;
+    let dir = Dir::new("capture");
+    // `bytes` of `a` on one stream, then a short line on the other.
+    let flood = |bytes: usize, to: &str, other: &str| {
+        let script = format!("head -c {bytes} /dev/zero | tr '\\0' a {to}; echo short {other}");
+        let out = dir.run("ok", &[], &script);
+        assert_eq!(out.status.code(), Some(0), "{bytes} {to}");
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let withheld = "[chaperone: output over 8 MiB withheld]\n";
+    // `run` says where its receipts are, ahead of the command's stderr.
+    let notice = format!(
+        "chaperone: receipts in {}\n",
+        dir.0.join("receipts.jsonl").display()
+    );
+
+    // At the limit the command's own text is still there, cut by the policy.
+    let (stdout, _) = flood(MAX, "", ">&2");
+    assert!(stdout.starts_with("aaaa") && !stdout.contains(withheld.trim_end()));
+
+    // One byte over, the line saying so is all there is of that stream.
+    let (stdout, stderr) = flood(MAX + 1, "", ">&2");
+    assert_eq!(stdout, withheld);
+    assert_eq!(stderr, format!("{notice}short\n"));
+
+    let (stdout, stderr) = flood(MAX + 1, ">&2", "");
+    assert_eq!(stderr, format!("{notice}{withheld}"));
+    assert_eq!(stdout, "short\n");
+}
