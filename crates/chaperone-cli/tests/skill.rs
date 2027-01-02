@@ -314,6 +314,8 @@ fn a_repeated_or_missing_argument_prints_the_usage() {
         &[skill, "--out", "new", "--policy", "p", "--policy", "p"],
         &[skill, skill, "--out", "new"],
         &[skill, "--out", "new", "--unknown"],
+        // An option is never taken for the skill's path.
+        &["--unknown", "--out", "new"],
     ] {
         let made = Command::new(env!("CARGO_BIN_EXE_chaperone"))
             .arg("wrap-skill")
