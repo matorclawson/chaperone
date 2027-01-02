@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "chaperone-cli"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "chaperone-core",
 ]
 
 [[package]]
 name = "chaperone-core"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "chaperone-rs"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "chaperone-core",
 ]

@@ -2,7 +2,25 @@
 
 ## [Unreleased]
 
+## v0.0.5 (2027-01-02)
+
+Still built from source. What the program does is unchanged since v0.0.4: this
+release adds tests, and apart from them changes only version numbers and docs.
+
+- More tests of what is refused, and of the reason given, in the core crate, the
+  command line, the packs, the receipt sink and the Revolut importer.
 - The README gives the Homebrew install line.
+
+### Not yet shown
+
+- No `openpassword mcp` call has gone through Chaperone with a real broker.
+- The cost fields and header come from the providers' documentation; no live
+  call has been made. The connectors have run against a faked network only.
+- `upgrade --check` has not been run on Linux, or against a newer release than
+  its own.
+- Agy has made no tool call.
+- Signed approval has not been tried with two users on macOS.
+- The gate is not a sandbox. See "Limits" in `README.md`.
 
 ## v0.0.4 (2026-12-30)
 
