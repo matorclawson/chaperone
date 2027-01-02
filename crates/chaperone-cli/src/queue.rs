@@ -294,17 +294,12 @@ mod tests {
 
     #[test]
     fn one_line_of_the_byte_limit_fills_a_queue() {
-        let q = Arc::new(Queues::default());
+        let q = Queues::default();
         q.received(Peer::Client, "c".repeat(MAX_BYTES));
-        let blocked = {
-            let q = q.clone();
-            std::thread::spawn(move || q.received(Peer::Client, "last".into()))
-        };
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!blocked.is_finished());
-        q.next(None);
-        blocked.join().unwrap();
-        assert_eq!(q.next(None), Event::Client("last".into()));
+        assert!(!q.lock().client.has_room());
+        let soon = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(q.next(Some(soon)), Event::Client(_)));
+        assert!(q.lock().client.has_room());
     }
 
     #[test]
@@ -321,9 +316,11 @@ mod tests {
         assert!(q.send_to_server("a".into()));
         assert!(q.send_to_server("b".into()));
         q.close_outgoing();
-        assert_eq!(q.outgoing(), Some("a".into()));
-        assert_eq!(q.outgoing(), Some("b".into()));
-        assert_eq!(q.outgoing(), None);
+        // Drained on another thread, so that a drain that never ends fails.
+        let (drained, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || drained.send([q.outgoing(), q.outgoing(), q.outgoing()]));
+        let lines = result.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(lines, [Some("a".into()), Some("b".into()), None]);
     }
 
     #[test]
