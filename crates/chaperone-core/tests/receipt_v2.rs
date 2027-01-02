@@ -141,3 +141,108 @@ fn the_v1_writer_will_not_append_to_a_v2_log() {
     ));
     assert_eq!(std::fs::read(&log.0).unwrap(), before);
 }
+
+/// Why `records`, correctly chained, are refused.
+fn refusal(name: &str, records: &[Object]) -> String {
+    let log = Temp::new(name, &chained(records));
+    match receipt::verify(&log.0) {
+        Err(ReceiptError::Corrupt { reason, .. }) => reason.to_string(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn text(s: &str) -> Value {
+    Value::Str(s.into())
+}
+
+fn signed(record: &Object) -> Object {
+    let mut record = record.clone();
+    for (key, value) in [
+        ("approval_id", "a".to_string()),
+        ("signer_id", "operator".to_string()),
+        ("namespace", "chaperone-approval-v1".to_string()),
+        (
+            "key_fingerprint_sha256",
+            format!("SHA256:{}", "A".repeat(43)),
+        ),
+        ("signed_payload_sha256", "0".repeat(64)),
+        ("verified_at_utc", "2026-01-01T00:00:00Z".to_string()),
+    ] {
+        record.insert(key.into(), Value::Str(value));
+    }
+    record
+}
+
+fn find(records: &[Object], key: &str, value: &str) -> Object {
+    records
+        .iter()
+        .find(|record| record.get(key) == Some(&text(value)))
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn approval_fields_are_all_or_none_and_only_on_an_intent() {
+    let records = records();
+    let intent = find(&records, "phase", "intent");
+    let approved = signed(&intent);
+    let log = Temp::new("signed", &chained(std::slice::from_ref(&approved)));
+    assert_eq!(receipt::verify(&log.0).unwrap().count, 1);
+
+    let changed = |key: &str, value: &str| {
+        let mut record = approved.clone();
+        record.insert(key.into(), text(value));
+        record
+    };
+    let mut partial = approved.clone();
+    partial.remove("signer_id");
+    for (name, bad) in [
+        ("partial", partial),
+        ("namespace", changed("namespace", "other")),
+        ("fingerprint", changed("key_fingerprint_sha256", "SHA256:A")),
+        ("payload", changed("signed_payload_sha256", "0")),
+        ("verified", changed("verified_at_utc", "yesterday")),
+        ("gate", signed(&find(&records, "phase", "gate"))),
+    ] {
+        assert_eq!(refusal(name, &[bad]), "invalid approval fields", "{name}");
+    }
+}
+
+#[test]
+fn only_a_denial_or_an_unsigned_intent_answers_a_question() {
+    let records = records();
+    let asked = find(&records, "outcome", "awaiting-confirmation");
+    // The next record of the attempt that was asked about.
+    let mut intent = find(&records, "phase", "intent");
+    for key in ["attempt_id", "tool", "input_sha256", "idempotency_key"] {
+        intent.insert(key.into(), asked[key].clone());
+    }
+    let answer = |outcome: &str, decision: &str| {
+        let mut record = asked.clone();
+        record.insert("outcome".into(), text(outcome));
+        record.insert("policy_decision".into(), text(decision));
+        record
+    };
+
+    for (name, good) in [
+        ("denied", answer("denied", "deny")),
+        ("authorized", intent.clone()),
+    ] {
+        let log = Temp::new(name, &chained(&[asked.clone(), good]));
+        assert_eq!(receipt::verify(&log.0).unwrap().count, 2, "{name}");
+    }
+    assert_eq!(
+        refusal("signed-late", &[asked.clone(), signed(&intent)]),
+        "a signed approval must start its attempt"
+    );
+    for (name, bad) in [
+        ("dry-run", answer("dry-run", "dry-run")),
+        ("asked-twice", asked.clone()),
+    ] {
+        assert_eq!(
+            refusal(name, &[asked.clone(), bad]),
+            "invalid attempt transition",
+            "{name}"
+        );
+    }
+}
