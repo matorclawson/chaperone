@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use chaperone_core::value::Json;
+
 const SERVER: &str = r#"
 import json, sys
 for line in sys.stdin:
@@ -367,6 +369,10 @@ fn a_tool_error_fails_and_a_result_without_text_is_shown_whole() {
     let out = call(r#"{"content": [], "sent": 3}"#);
     let (stdout, stderr) = said(&out);
     assert!(out.status.success(), "{stderr}");
-    assert!(stdout.contains(r#""sent":3"#), "{stdout}{stderr}");
+    assert_eq!(
+        Json::parse(&stdout),
+        Json::parse(r#"{"content":[],"sent":3}"#),
+        "{stdout}{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
