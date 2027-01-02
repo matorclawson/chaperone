@@ -257,3 +257,78 @@ fn only_names_every_harness_takes_are_written() {
     assert!(made.status.success(), "{made:?}");
     assert!(String::from_utf8_lossy(&made.stderr).contains("should be named `mail`"));
 }
+
+#[test]
+fn a_refused_skill_says_why() {
+    let dir = Dir::new("why");
+    let scripts = dir.0.join("it's a skill/scripts");
+    let says = |out: &str, why: &str| {
+        let made = dir.wrap(Path::new(out));
+        let stderr = String::from_utf8_lossy(&made.stderr);
+        assert_eq!(made.status.code(), Some(2), "{why}: {stderr}");
+        assert!(stderr.contains(why), "{why}: {stderr}");
+    };
+
+    says("new", "scripts: no executable scripts");
+
+    // A file that cannot be run is left out, and said to be.
+    dir.script("notes.txt", "", 0o644);
+    says("new", "notes.txt: not an executable file");
+
+    symlink("/bin/ls", scripts.join("ls")).unwrap();
+    says("new", "ls: a link or special file is not wrapped");
+    fs::remove_file(scripts.join("ls")).unwrap();
+
+    dir.script("a b.sh", "true", 0o755);
+    says("new", "a script name must be letters, digits, _ . -");
+    fs::remove_file(scripts.join("a b.sh")).unwrap();
+
+    // `mail_` and 124 bytes make a tool name one byte over the limit.
+    let long = "a".repeat(124);
+    dir.script(&long, "true", 0o755);
+    says("new", &format!("mail_{long}: the tool name is too long"));
+    fs::remove_file(scripts.join(&long)).unwrap();
+
+    dir.script("say.sh", "true", 0o755);
+    says("it's a skill/out", "--out must be outside the skill");
+
+    // A scripts folder that is a link is not followed.
+    fs::rename(&scripts, dir.0.join("real")).unwrap();
+    symlink(dir.0.join("real"), &scripts).unwrap();
+    says("new", "scripts: not a directory");
+
+    assert!(!dir.0.join("new").exists());
+}
+
+#[test]
+fn a_repeated_or_missing_argument_prints_the_usage() {
+    let dir = Dir::new("usage");
+    dir.script("say.sh", "true", 0o755);
+    let skill = "it's a skill";
+    for args in [
+        &[skill][..],
+        &["--out", "new"],
+        &[skill, "--out", "new", "--out", "other"],
+        &[skill, "--out", "new", "--name", "a", "--name", "b"],
+        &[skill, "--out", "new", "--receipts-v2", "--receipts-v2"],
+        &[skill, "--out", "new", "--policy", "p", "--policy", "p"],
+        &[skill, skill, "--out", "new"],
+        &[skill, "--out", "new", "--unknown"],
+        // An option is never taken for the skill's path.
+        &["--unknown", "--out", "new"],
+    ] {
+        let made = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .arg("wrap-skill")
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&made.stderr);
+        assert_eq!(made.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("chaperone wrap-skill"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!dir.0.join("new").exists() && !dir.0.join("other").exists());
+}
