@@ -229,3 +229,108 @@ fn a_signed_intent_cannot_follow_a_question() {
     assert!(step(Outcome::Approved(&signed)).is_err());
     step(Outcome::Authorized).unwrap();
 }
+
+#[test]
+fn a_statement_is_refused_for_what_is_wrong_with_it() {
+    let dir = Dir::new("reasons");
+    let arguments = r#"{"text":"hello"}"#;
+    let hash = dir.sign(arguments, "operator", OURS, LATER);
+    let file = dir.0.join(format!("approvals/{hash}.json"));
+    let signature = dir.0.join(format!("approvals/{hash}.json.sig"));
+    let good = fs::read_to_string(&file).unwrap();
+    let mut logs = 0;
+    let mut said = || {
+        logs += 1;
+        publish(&mut dir.gate(&format!("{logs}.jsonl"), true), 1, arguments)
+    };
+    let mut denied = |why: &str| {
+        let (ran, said) = said();
+        assert!(!ran && said.contains(why), "{why}: {said}");
+    };
+    // Each is signed by the operator, so only what it says can refuse it.
+    let write_signed = |bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        fs::remove_file(&signature).unwrap();
+        keygen(&[
+            "-q",
+            "-Y",
+            "sign",
+            "-f",
+            &dir.path("operator"),
+            "-n",
+            OURS,
+            file.to_str().unwrap(),
+        ]);
+    };
+    let changed = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        good.replace(from, to).into_bytes()
+    };
+
+    for (bytes, why) in [
+        (vec![0xff, b'\n'], "the statement is not UTF-8"),
+        (
+            changed(",", ", "),
+            "the statement is not canonical JSON with its seven fields",
+        ),
+        (
+            changed(",\"tool\":\"publish\"", ""),
+            "the statement is not canonical JSON with its seven fields",
+        ),
+        (
+            changed("\"tool\":\"publish\"", "\"tool\":1"),
+            "the statement has no `tool`",
+        ),
+        (
+            changed("approval/v1", "approval/v2"),
+            "the statement has another schema",
+        ),
+        (
+            changed("\"publish\"", "\"delete\""),
+            "the statement is for another call",
+        ),
+        (
+            changed(&hash, &"0".repeat(64)),
+            "the statement is for another call",
+        ),
+        (
+            changed("\"ep-1\"", "\"-ep\""),
+            "the statement has a malformed id",
+        ),
+        (
+            changed("\"operator\"", "\"an operator\""),
+            "the statement has a malformed id",
+        ),
+        (
+            changed("2000-01-01T00:00:00Z", "2000-01-01"),
+            "the statement has a malformed time",
+        ),
+        (
+            changed(LATER, "never"),
+            "the statement has a malformed time",
+        ),
+        (
+            changed("2000-01-01T00:00:00Z", "2998-01-01T00:00:00Z"),
+            "the statement is not valid at this time",
+        ),
+        (vec![b' '; 4097], "the statement is too large"),
+    ] {
+        write_signed(&bytes);
+        denied(why);
+    }
+
+    write_signed(good.as_bytes());
+    let signed = fs::read(&signature).unwrap();
+    fs::write(&signature, vec![b' '; 16 * 1024 + 1]).unwrap();
+    denied("the signature is too large");
+    fs::remove_file(&signature).unwrap();
+    denied("the signature is missing or not a file");
+    fs::create_dir(&signature).unwrap();
+    denied("the signature is missing or not a file");
+    fs::remove_dir(&signature).unwrap();
+    fs::write(&signature, signed).unwrap();
+
+    // None of the refusals used it up.
+    let (ran, said) = said();
+    assert!(ran, "{said}");
+}
