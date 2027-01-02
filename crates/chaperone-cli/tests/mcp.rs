@@ -211,3 +211,35 @@ fn a_compiled_command_writes_v2_receipts_when_compiled_to() {
     assert!(written.contains(r#""outcome":"completed""#), "{written}");
     assert!(written.contains("side-effect-receipt/v2"), "{written}");
 }
+
+#[test]
+fn arguments_that_are_no_object_are_refused() {
+    let dir = scratch("args");
+    for args in ["[1]", "\"text\"", "{"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(["call", "send", "--args", args, "--", "true"])
+            .env("HOME", &dir)
+            .output()
+            .unwrap();
+        let (_, stderr) = said(&out);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("--args must be a JSON object"), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tool_list_that_does_not_end_is_refused() {
+    let dir = scratch("endless");
+    std::fs::write(
+        dir.join("server.py"),
+        SERVER.replace(r#""nextCursor": None"#, r#""nextCursor": "3""#),
+    )
+    .unwrap();
+    let out = compile(&dir, "x");
+    let (_, stderr) = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("tool list does not end"), "{stderr}");
+    assert!(!dir.join("it's out").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
