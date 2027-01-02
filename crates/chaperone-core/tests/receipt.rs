@@ -163,27 +163,157 @@ fn a_correct_hash_does_not_excuse_a_broken_schema() {
         bad.push(missing);
     }
     let text = |s: &str| Value::Str(s.into());
-    for (key, value) in [
-        ("extra", text("x")),
-        ("tool", text("")),
-        ("tool", Value::Int(1)),
-        ("input_sha256", text(&"A".repeat(64))),
-        ("output_sha256", text("short")),
-        ("policy_decision", text("maybe")),
-        ("idempotency_key", Value::Null),
-        ("duration_ms", text("3")),
-        ("timestamp", text("2026-12-23 16:00:00Z")),
-    ] {
-        let mut changed = good.clone();
-        changed.insert(key.into(), value);
-        bad.push(changed);
-    }
-    for mut obj in bad {
+    let reseal = |mut obj: chaperone_core::json::Object| {
         let hash = chaperone_core::sha256::hex(encode(&obj).as_bytes());
         obj.insert("receipt_sha256".into(), text(&hash));
         fs::write(&log.0, format!("{}\n", encode(&obj))).unwrap();
+    };
+    for obj in bad {
+        reseal(obj.clone());
         assert!(receipt::verify(&log.0).is_err(), "accepted {obj:?}");
     }
+    for (key, value, reason) in [
+        ("extra", text("x"), "wrong set of fields"),
+        ("schema", text("other"), "unknown schema"),
+        ("seq", Value::Int(1), "sequence break"),
+        ("prev_sha256", text(&"1".repeat(64)), "chain break"),
+        ("tool", text(""), "invalid tool"),
+        ("tool", Value::Int(1), "invalid tool"),
+        (
+            "input_sha256",
+            text(&"A".repeat(64)),
+            "invalid input_sha256",
+        ),
+        ("output_sha256", text("short"), "invalid output_sha256"),
+        ("policy_decision", text("maybe"), "invalid policy_decision"),
+        ("idempotency_key", Value::Null, "invalid idempotency_key"),
+        ("duration_ms", text("3"), "invalid duration_ms"),
+        (
+            "timestamp",
+            text("2026-12-23 16:00:00Z"),
+            "invalid timestamp",
+        ),
+    ] {
+        let mut changed = good.clone();
+        changed.insert(key.into(), value);
+        reseal(changed);
+        assert_eq!(refusal(&log), (1, reason), "{key}");
+    }
+}
+
+/// The line and reason for which the log is refused.
+fn refusal(log: &Temp) -> (u64, &'static str) {
+    match receipt::verify(&log.0) {
+        Err(ReceiptError::Corrupt { line, reason }) => (line, reason),
+        other => panic!("not refused as corrupt: {other:?}"),
+    }
+}
+
+#[test]
+fn a_refused_log_says_which_line_and_why() {
+    let log = Temp::new("reasons");
+    let head = write_three(&log);
+    let good = fs::read(&log.0).unwrap();
+    let first = good.split_inclusive(|&b| b == b'\n').next().unwrap();
+    let text = String::from_utf8(good.clone()).unwrap();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+
+    let after_first = |tail: &[u8]| [first, tail].concat();
+    let long = [&[b'x'; 16 * 1024][..], b"\n"].concat();
+    for (bad, reason) in [
+        (after_first(b"\xff\n"), "not UTF-8"),
+        (after_first(b"{ }\n"), "not a canonical receipt"),
+        (after_first(b"{\"a\":1}\n"), "missing receipt_sha256"),
+        (after_first(&long), "incomplete or oversized line"),
+        (after_first(b"{}"), "incomplete or oversized line"),
+        (after_first(lines[2].as_bytes()), "sequence break"),
+        (
+            after_first(lines[1].replacen("\"deny\"", "\"allow\"", 1).as_bytes()),
+            "hash does not match content",
+        ),
+    ] {
+        fs::write(&log.0, bad).unwrap();
+        assert_eq!(refusal(&log), (2, reason));
+    }
+
+    // A second record that is sound but for following a different first one.
+    let other = Temp::new("reasons-other");
+    let mut w = ReceiptWriter::open(&other.0).unwrap();
+    for tool in ["z", "y"] {
+        w.append(&event(tool)).unwrap();
+    }
+    let foreign = fs::read_to_string(&other.0).unwrap();
+    let second = foreign.split_inclusive('\n').nth(1).unwrap();
+    fs::write(&log.0, after_first(second.as_bytes())).unwrap();
+    assert_eq!(refusal(&log), (2, "chain break"));
+
+    fs::write(&log.0, &good).unwrap();
+    assert_eq!(receipt::verify(&log.0).unwrap(), head);
+}
+
+#[test]
+fn a_log_keeps_one_schema_version() {
+    use chaperone_core::json::{decode_canonical, encode, Value};
+    use chaperone_core::receipt::{new_attempt_id, Outcome, Step};
+
+    let v1 = Temp::new("version-1");
+    write_three(&v1);
+    let before = fs::read(&v1.0).unwrap();
+    assert!(matches!(
+        ReceiptWriter::open_v2(&v1.0),
+        Err(ReceiptError::Corrupt {
+            line: 1,
+            reason: "the log has the other schema version",
+        })
+    ));
+
+    let attempt = new_attempt_id().unwrap();
+    let step = Step {
+        attempt: &attempt,
+        tool: "echo",
+        input: b"{}",
+        outcome: Outcome::Denied,
+        duration_ms: 1,
+    };
+    let refused = ReceiptWriter::open(&v1.0).unwrap().append_step(&step);
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "receipt refused: a v2 record in a v1 log"
+    );
+    assert_eq!(fs::read(&v1.0).unwrap(), before);
+
+    let v2 = Temp::new("version-2");
+    let mut w = ReceiptWriter::open_v2(&v2.0).unwrap();
+    w.append_step(&step).unwrap();
+    let before = fs::read(&v2.0).unwrap();
+    assert_eq!(
+        w.append(&event("a")).unwrap_err().to_string(),
+        "receipt refused: a v1 record in a v2 log"
+    );
+    assert_eq!(fs::read(&v2.0).unwrap(), before);
+    drop(w);
+    assert!(matches!(
+        ReceiptWriter::open(&v2.0),
+        Err(ReceiptError::Corrupt {
+            line: 1,
+            reason: "the log has the other schema version",
+        })
+    ));
+
+    // A record that chains correctly onto the v1 log but names the other schema.
+    let text = fs::read_to_string(&v1.0).unwrap();
+    let mut next = decode_canonical(text.lines().last().unwrap()).unwrap();
+    let last = next.remove("receipt_sha256").unwrap();
+    next.insert("prev_sha256".into(), last);
+    next.insert("seq".into(), Value::Int(3));
+    next.insert(
+        "schema".into(),
+        Value::Str("chaperone.side-effect-receipt/v2".into()),
+    );
+    let hash = chaperone_core::sha256::hex(encode(&next).as_bytes());
+    next.insert("receipt_sha256".into(), Value::Str(hash));
+    fs::write(&v1.0, format!("{text}{}\n", encode(&next))).unwrap();
+    assert_eq!(refusal(&v1), (4, "mixed schema versions"));
 }
 
 #[test]
