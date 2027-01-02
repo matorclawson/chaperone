@@ -379,6 +379,14 @@ class Media(Root):
         os.mkfifo(self.root / "pipe.png")
         (self.root / "big.png").write_bytes(b"12345")
         self.providers()
+
+        # Opening a pipe that nothing writes to would otherwise never return.
+        def hung(*_):
+            raise TimeoutError("the input open blocked")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, hung))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(10)
         with mock.patch.object(server, "MAX_INPUT", 4):
             for image, why in (("pipe.png", "not a file"), ("big.png", "too large")):
                 failed, text = self.tool("recraft_vectorize", image=image, out="o.svg")
