@@ -97,37 +97,117 @@ fn broken_attempts_are_refused() {
         copy[index].insert(key.into(), value);
         copy
     };
-    let text = |s: &str| Value::Str(s.into());
+    let without = |index: usize, key: &str| {
+        let mut copy = good.clone();
+        copy[index].remove(key);
+        copy
+    };
+    let fields = "wrong set of fields";
+    let mismatch = "fields do not match the outcome";
+    let transition = "invalid attempt transition";
     let cases = [
-        ("extra field", changed(0, "note", text("x"))),
-        ("bad attempt id", changed(0, "attempt_id", text("x"))),
+        ("extra field", changed(0, "note", text("x")), fields),
+        ("missing field", without(0, "phase"), fields),
+        ("empty tool", changed(0, "tool", text("")), "invalid tool"),
+        (
+            "bad input hash",
+            changed(0, "input_sha256", text(&"A".repeat(64))),
+            "invalid input_sha256",
+        ),
+        (
+            "bad key",
+            changed(0, "idempotency_key", Value::Null),
+            "invalid idempotency_key",
+        ),
+        (
+            "bad output hash",
+            changed(done, "output_sha256", text("short")),
+            "invalid output_sha256",
+        ),
+        (
+            "bad attempt id",
+            changed(0, "attempt_id", text("x")),
+            "invalid attempt_id",
+        ),
+        (
+            "bad duration",
+            changed(0, "duration_ms", text("1")),
+            "invalid duration_ms",
+        ),
         (
             "year zero",
             changed(0, "timestamp", text("0000-01-01T00:00:00Z")),
+            "invalid timestamp",
         ),
         (
             "impossible date",
             changed(0, "timestamp", text("2026-02-29T00:00:00Z")),
+            "invalid timestamp",
+        ),
+        (
+            "bad intent number",
+            changed(done, "intent_seq", text("0")),
+            "invalid intent_seq",
+        ),
+        (
+            "phase type",
+            changed(0, "phase", Value::Int(1)),
+            "invalid phase",
+        ),
+        (
+            "outcome type",
+            changed(0, "outcome", Value::Int(1)),
+            "invalid outcome",
+        ),
+        (
+            "decision type",
+            changed(0, "policy_decision", Value::Int(1)),
+            "invalid policy_decision",
+        ),
+        (
+            "unknown phase",
+            changed(0, "phase", text("other")),
+            "invalid phase and outcome",
+        ),
+        (
+            "wrong decision",
+            changed(done, "policy_decision", text("deny")),
+            mismatch,
         ),
         (
             "missing output",
             changed(done, "output_sha256", Value::Null),
+            mismatch,
         ),
-        ("wrong intent", changed(done, "intent_seq", Value::Int(0))),
-        ("tool changed", changed(done, "tool", text("other"))),
+        ("unnamed intent", without(done, "intent_seq"), mismatch),
+        (
+            "wrong intent",
+            changed(done, "intent_seq", Value::Int(0)),
+            transition,
+        ),
+        (
+            "tool changed",
+            changed(done, "tool", text("other")),
+            "attempt identity changed",
+        ),
         (
             "mixed versions",
             changed(1, "schema", text(receipt::SCHEMA)),
+            "mixed schema versions",
         ),
-        ("second result", [&good[..], &good[done..=done]].concat()),
-        ("result without intent", vec![good[done].clone()]),
+        (
+            "second result",
+            [&good[..], &good[done..=done]].concat(),
+            transition,
+        ),
+        (
+            "result without intent",
+            vec![good[done].clone()],
+            transition,
+        ),
     ];
-    for (label, bad) in cases {
-        let log = Temp::new(&label.replace(' ', "-"), &chained(&bad));
-        assert!(
-            matches!(receipt::verify(&log.0), Err(ReceiptError::Corrupt { .. })),
-            "{label}"
-        );
+    for (label, bad, reason) in cases {
+        assert_eq!(refusal(&label.replace(' ', "-"), &bad), reason, "{label}");
     }
 }
 
