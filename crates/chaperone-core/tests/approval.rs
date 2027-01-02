@@ -179,12 +179,38 @@ fn anything_doubtful_is_denied_and_uses_nothing() {
     assert!(!ran && said.contains("--receipts-v2"), "{said}");
 
     fs::write(&file, signed).unwrap();
-    for (name, open, shut) in [("signers", 0o620, 0o600), ("approvals", 0o702, 0o700)] {
-        dir.mode(name, open);
+    let refused = |why: &str| {
         let (ran, said) = publish(&mut dir.gate("open.jsonl", true), 1, arguments);
-        assert!(!ran && said.contains("others can write"), "{said}");
+        assert!(!ran && said.contains(why), "{why}: {said}");
+    };
+    for (name, open, shut, why) in [
+        (
+            "signers",
+            0o620,
+            0o600,
+            "the signers file is missing or others can write it",
+        ),
+        (
+            "approvals",
+            0o702,
+            0o700,
+            "the approval folder is missing or others can write it",
+        ),
+    ] {
+        dir.mode(name, open);
+        refused(why);
         dir.mode(name, shut);
     }
+
+    // No signers file, or a folder in its place.
+    let (signers, aside) = (dir.0.join("signers"), dir.0.join("signers.aside"));
+    fs::rename(&signers, &aside).unwrap();
+    refused("the signers file is missing or others can write it");
+    fs::create_dir(&signers).unwrap();
+    dir.mode("signers", 0o700);
+    refused("the signers file is missing or others can write it");
+    fs::remove_dir(&signers).unwrap();
+    fs::rename(&aside, &signers).unwrap();
     assert!(publish(&mut gate, 1, arguments).0);
 }
 

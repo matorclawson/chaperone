@@ -127,7 +127,10 @@ mod tests {
     #[test]
     fn a_full_page_cannot_say_that_nothing_is_newer() {
         let answer = releases(&[("v0.0.1", false); PAGE]);
-        assert!(verdict("0.0.2", &answer).is_err());
+        assert_eq!(
+            verdict("0.0.2", &answer).unwrap_err(),
+            "there are more releases than were read"
+        );
         assert_eq!(verdict("0.0.0", &answer).unwrap().1, 1);
         let short = releases(&[("v0.0.1", false); PAGE - 1]);
         assert_eq!(verdict("0.0.2", &short).unwrap().1, 0);
@@ -135,17 +138,29 @@ mod tests {
 
     #[test]
     fn an_answer_that_names_no_release_is_an_error_not_current() {
+        let refused = |answer: &str, why: &str| {
+            assert_eq!(verdict("0.0.2", answer).unwrap_err(), why, "{answer}");
+        };
+        for answer in ["", "{}", r#"{"message":"API rate limit exceeded"}"#] {
+            refused(answer, "the answer is not a list of releases");
+        }
         for answer in [
-            "",
             "[]",
-            "{}",
-            r#"{"message":"API rate limit exceeded"}"#,
             r#"[{"tag_name":"v9.9.9"}]"#,
             &releases(&[("v0.0.3", true)]),
             &releases(&[("v+1.0.0", false), ("v1.0", false), ("v1.0.0.0", false)]),
             &releases(&[("v00.00.03", false), ("v0.0.03", false)]),
         ] {
-            assert!(verdict("0.0.2", answer).is_err(), "{answer}");
+            refused(answer, "the answer names no release");
         }
+    }
+
+    #[test]
+    fn a_build_without_a_release_version_cannot_be_compared() {
+        let answer = releases(&[("v0.0.3", false)]);
+        assert_eq!(
+            verdict("0.0.2-rc.1", &answer).unwrap_err(),
+            "this build has no release version"
+        );
     }
 }
