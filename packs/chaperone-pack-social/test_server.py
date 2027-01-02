@@ -296,6 +296,132 @@ class Upload(Root):
         self.assertEqual(self.sent, [])
 
 
+    def test_an_upload_address_elsewhere_gets_no_bytes(self):
+        for address in (None, "http://www.googleapis.com/u", "https://googleapis.com.example.org/u"):
+            located = email.message.Message()
+            if address:
+                located["Location"] = address
+            self.network(start=(located, b""))
+            self.assertEqual(self.upload()["state"], "not_started", address)
+            self.assertEqual(self.sent, ["TOKEN", "GET", "POST"])
+
+    def test_an_upload_answer_with_no_video_id_is_unknown(self):
+        self.network(put=({}, b'{"id":"../x"}'))
+        with self.assertRaises(server.Uncertain):
+            self.upload()
+        self.assertEqual(self.upload()["state"], "unknown")
+
+    def test_a_ledger_that_cannot_be_written_after_publishing_is_uncertain(self):
+        self.network()
+        with mock.patch.object(ledger.sqlite3, "connect", wraps=ledger.sqlite3.connect) as connect:
+            fake = server.send
+
+            def break_after_put(method, url, headers, body):
+                answer = fake(method, url, headers, body)
+                if method == "PUT":
+                    connect.side_effect = ledger.sqlite3.OperationalError("disk full")
+                return answer
+
+            with mock.patch.object(server, "send", break_after_put), \
+                    self.assertRaisesRegex(server.Uncertain, "published as dQw4w9WgXcQ"):
+                self.upload()
+        self.assertEqual(self.upload()["state"], "unknown")
+        self.assertEqual(self.sent, ["TOKEN", "GET", "POST", "PUT"])
+
+    def test_bad_settings_and_fields_send_nothing(self):
+        self.network()
+        for changes, why in (({"tags": ["a", 1]}, "tags"),
+                             ({"audio_language": "english"}, "audio_language"),
+                             ({"idempotency_key": "a key"}, "idempotency_key")):
+            outcome = self.upload(**changes)
+            self.assertEqual(outcome["state"], "not_started", changes)
+            self.assertIn(why, outcome["reason"])
+        for name, why in (("CHAPERONE_MEDIA_ROOT", "absolute directory"),
+                          ("CHAPERONE_SOCIAL_LEDGER", "absolute path")):
+            with mock.patch.dict(os.environ, {name: "relative"}):
+                outcome = self.upload()
+            self.assertEqual(outcome["state"], "not_started", name)
+            self.assertIn(why, outcome["reason"])
+        self.assertEqual(self.sent, [])
+
+    def test_a_refused_upload_request_is_final(self):
+        self.network(start=http(403))
+        self.assertEqual(self.upload(), {"state": "failed", "reason": "http_403"})
+        self.assertEqual(self.sent, ["TOKEN", "GET", "POST"])
+        self.assertEqual(self.state(), "failed")
+
+    def test_tags_go_with_the_video(self):
+        self.network()
+        fake, bodies = server.send, []
+
+        def keep(method, url, headers, body):
+            if method == "POST" and url.startswith(server.UPLOAD):
+                bodies.append(json.loads(body))
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", keep):
+            self.upload(tags=["duck"])
+        self.assertEqual(bodies[0]["snippet"]["tags"], ["duck"])
+
+    def test_a_key_in_use_and_an_unknown_tool_are_said(self):
+        self.network()
+        with ledger.own(os.environ["CHAPERONE_SOCIAL_LEDGER"], self.args["idempotency_key"]):
+            self.assertEqual(self.upload(), {"state": "unknown", "reason": "key_in_use"})
+        self.assertEqual(server.call("nothing", {}),
+                         ({"state": "not_started", "reason": "unknown tool"}, True))
+        self.assertEqual(self.sent, [])
+
+    def test_media_over_the_limit_or_badly_listed_is_refused(self):
+        with self.assertRaisesRegex(server.NotSent, "lowercase hex"):
+            server.paired({"media": ["a.mp4"], "media_sha256": ["A" * 64]}, 1)
+        with contextlib.ExitStack() as opened, \
+                self.assertRaisesRegex(server.NotSent, "over 4 bytes"):
+            server.approved_media(opened, "a.mp4", self.args["video_sha256"], 4)
+        with self.assertRaisesRegex(server.NotSent, "wrong type"):
+            server.check_fields({"title": 1}, {"title": server.TEXT})
+
+    def test_the_status_tool_says_what_a_key_holds(self):
+        self.network()
+        key = {"idempotency_key": self.args["idempotency_key"]}
+        self.assertEqual(server.call("publish_status", key), ({"state": "not_started"}, False))
+        first = self.upload()
+        self.assertEqual(server.call("publish_status", key), (first, False))
+
+    def test_a_secret_not_in_the_environment_is_read_from_the_keychain(self):
+        security = self.root / "security"
+        security.write_text('#!/bin/sh\necho "$@"\n')
+        security.chmod(0o700)
+        with mock.patch.object(server, "SECURITY", str(security)), \
+                mock.patch.dict(os.environ, {"X_ACCESS_TOKEN": ""}):
+            self.assertEqual(server.secret("prof-rod", "X_ACCESS_TOKEN"),
+                             "find-generic-password -s ducktyper.prof-rod.X_ACCESS_TOKEN -w")
+            for script in ("#!/bin/sh\nexit 44\n", "#!/bin/sh\necho\n"):
+                security.write_text(script)
+                with self.assertRaisesRegex(server.NotSent, "no X_ACCESS_TOKEN"):
+                    server.secret("prof-rod", "X_ACCESS_TOKEN")
+
+    def test_the_server_answers_the_protocol_and_skips_what_is_not_a_message(self):
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "ping"},
+            {"id": 3, "method": "tools/list"},
+            {"id": 4, "method": "resources/list"},
+        ]
+        lines = ["not json", "[1]"] + [json.dumps(message) for message in messages]
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO("\n".join(lines) + "\n")), \
+                mock.patch.object(sys, "stdout", out):
+            server.main()
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4])
+        self.assertEqual(replies[0]["result"]["protocolVersion"], "2024-11-05")
+        self.assertEqual(replies[1]["result"], {})
+        self.assertEqual({tool["name"] for tool in replies[2]["result"]["tools"]},
+                         set(server.TOOLS))
+        self.assertEqual(replies[3]["error"]["code"], -32601)
+
+
 THUMBNAIL_SET = b'{"kind":"youtube#thumbnailSetResponse","items":[{}]}'
 
 
@@ -375,6 +501,14 @@ class Assets(Root):
             ("youtube_caption", dict(self.caption, language="en\r\nX")),
         ):
             self.assertEqual(server.call(tool, args)[0]["state"], "not_started", args)
+        self.assertEqual(self.sent, [])
+
+
+    def test_a_track_name_of_the_wrong_length_sends_nothing(self):
+        self.network()
+        for name in ("", "x" * 151):
+            outcome = server.call("youtube_caption", dict(self.caption, name=name))[0]
+            self.assertEqual(outcome["state"], "not_started", name)
         self.assertEqual(self.sent, [])
 
 
@@ -472,6 +606,59 @@ class Changes(Root):
         self.network(answer=TimeoutError())
         with self.assertRaises(server.Uncertain):
             server.call("youtube_playlist_add", dict(args, idempotency_key="p2"))
+
+
+    def test_a_private_video_keeps_its_scheduled_time(self):
+        self.network()
+        self.change("u4", privacy="private")
+        self.assertEqual(json.loads(self.sent[-1][2])["status"]["publishAt"],
+                         self.NOW["status"]["publishAt"])
+
+    def test_new_text_takes_the_audio_language_given(self):
+        self.network()
+        self.change("u5", title="New", audio_language="fr")
+        self.assertEqual(json.loads(self.sent[-1][2])["snippet"]["defaultAudioLanguage"], "fr")
+
+    def test_bad_changes_send_nothing(self):
+        self.network()
+        for number, (changes, why) in enumerate((
+            ({"title": ""}, "title"),
+            ({"title": "x" * 101}, "title"),
+            ({"description": "x" * 5001}, "description"),
+            ({"tags": [1]}, "tags"),
+            ({"privacy": "friends"}, "privacy"),
+            ({"title": "New", "audio_language": "english"}, "not a language tag"),
+            ({"privacy": "public", "audio_language": "fr"}, "change of text"),
+        )):
+            outcome = self.change(f"v{number}", **changes)
+            self.assertEqual(outcome["state"], "not_started", changes)
+            self.assertIn(why, outcome["reason"])
+        self.assertEqual(self.sent, [])
+
+    def test_a_video_that_cannot_be_found_is_not_written(self):
+        self.network()
+        fake = server.send
+
+        def gone(method, url, headers, body):
+            if url.startswith(server.VIDEOS):
+                return {}, b'{"items":[]}'
+            return fake(method, url, headers, body)
+
+        with mock.patch.object(server, "send", gone):
+            outcome = self.change("u6", privacy="public")
+        self.assertEqual(outcome["state"], "not_started")
+        self.assertIn("cannot read the video", outcome["reason"])
+
+    def test_a_bad_playlist_id_or_an_unnamed_item(self):
+        args = {"account": "prof-rod", "video_id": self.VIDEO_ID, "channel_id": CHANNEL}
+        self.network(answer=({}, b"{}"))
+        bad = server.call("youtube_playlist_add",
+                          dict(args, idempotency_key="p3", playlist_id="PL&x=1"))[0]
+        self.assertEqual(bad["state"], "not_started")
+        self.assertEqual(self.sent, [])
+        with self.assertRaises(server.Uncertain):
+            server.call("youtube_playlist_add",
+                        dict(args, idempotency_key="p4", playlist_id="PL0123456789"))
 
 
 class Wire(Root):
