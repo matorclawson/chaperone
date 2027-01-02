@@ -187,6 +187,11 @@ class Bluesky(Network):
         self.assertEqual(self.sent, [])
 
 
+    def test_an_address_that_cannot_be_parsed_is_not_linked(self):
+        # urlsplit raises on a host that normalizes into a separator.
+        self.assertEqual(bluesky.facets("see https://a\u2100b.example.com"), [])
+
+
 class X(Network):
     def test_media_goes_up_and_one_post_is_made(self):
         self.network(X_ROUTES)
@@ -266,10 +271,24 @@ class X(Network):
                 self.assertEqual(result["state"], "not_started", (body, user))
             self.assertNotIn(x.POSTS, [s[1] for s in self.sent])
 
+    def test_a_reply_names_the_post_it_answers(self):
+        self.network(X_ROUTES)
+        self.assertEqual(self.post("x_post", text="hi", reply_to="7")["state"], "published")
+        self.assertEqual(json.loads(self.sent[-1][3]),
+                         {"text": "hi", "reply": {"in_reply_to_tweet_id": "7"}})
+
+    def test_an_answer_naming_no_post_id_is_unknown(self):
+        self.network([("/2/tweets", reply({"data": {"id": "../1"}}))] + X_ROUTES)
+        with self.assertRaises(server.Uncertain):
+            self.post("x_post", text="hi")
+        self.assertEqual(self.post("x_post", text="hi")["state"], "unknown")
+
     def test_bad_posts_send_nothing(self):
+        (self.root / "media/a.bmp").write_bytes(PNG)
         self.network([])
         for fields in (
             {"text": ""},
+            {"text": "t", "media": ["a.bmp"], "media_sha256": [digest(PNG)]},
             {"text": "t", "media": ["a.png"], "media_sha256": []},
             {"text": "t", "media": ["a.png"], "media_sha256": ["0" * 64]},
             {"text": "t", "media": ["a.png", "v.mp4"], "media_sha256": [digest(PNG), digest(MP4)]},
@@ -381,6 +400,31 @@ class LinkedIn(Network):
             self.assertEqual(self.post("linkedin_post", text="hi")["state"], "not_started")
         self.assertEqual(self.sent, [])
 
+    def test_a_title_names_a_video_and_describes_an_image(self):
+        for number, (name, data, field) in enumerate((("a.png", PNG, "altText"),
+                                                      ("v.mp4", MP4, "title"))):
+            self.network(self.routes())
+            result = self.post("linkedin_post", f"t{number}", text="hi", media=[name],
+                               media_sha256=[digest(data)], title="a duck")
+            self.assertEqual(result["state"], "published", result)
+            item = json.loads(self.sent[-1][3])["content"]["media"]
+            self.assertEqual(item.get(field), "a duck", item)
+            self.assertEqual(sorted(item), sorted(("id", field)))
+
+    def test_bad_posts_send_nothing(self):
+        (self.root / "media/a.webp").write_bytes(PNG)
+        self.network([])
+        for number, fields in enumerate((
+                {"text": ""},
+                {"text": "t", "author": "urn:li:company:5"},
+                {"text": "t", "media": ["a.webp"], "media_sha256": [digest(PNG)]})):
+            # The author setting matches, so only the refusal under test stops it.
+            author = fields.get("author", "urn:li:organization:5")
+            with mock.patch.dict(os.environ, {"LINKEDIN_AUTHOR": author}):
+                result = self.post("linkedin_post", f"b{number}", **fields)
+            self.assertEqual(result["state"], "not_started", fields)
+        self.assertEqual(self.sent, [])
+
     def test_an_unnamed_post_is_unknown(self):
         self.network([("/rest/posts", reply(None))])
         with self.assertRaises(server.Uncertain):
@@ -458,6 +502,24 @@ class Instagram(Network):
         policy = (HERE / "chaperone.yaml").read_text()
         for tool in ("x_post", "linkedin_post", "instagram_publish", "bluesky_post"):
             self.assertIn(f"  {tool}:\n    mode: deny\n", policy)
+
+    def test_a_reel_that_is_not_one_mp4_sends_nothing(self):
+        self.network([])
+        for number, (names, data) in enumerate(((["a.png"], [PNG]), ([], []))):
+            result = self.post("instagram_publish", f"n{number}", kind="reel", caption="x",
+                               media=names, media_sha256=[digest(d) for d in data])
+            self.assertEqual(result["state"], "not_started", names)
+        self.assertEqual(self.sent, [])
+
+    def test_a_publish_answer_naming_no_post_id_is_unknown(self):
+        self.network([("media_publish", reply({"id": "../66"}))] + self.ROUTES)
+        with self.assertRaises(server.Uncertain):
+            self.reel()
+        self.assertEqual(self.reel()["state"], "unknown")
+
+    def test_a_shortcode_that_is_not_one_is_left_out(self):
+        self.network([("shortcode", reply({"shortcode": "../../x"}))] + self.ROUTES)
+        self.assertEqual(self.reel(), {"state": "published", "remote_id": "66"})
 
     def test_images_are_not_built(self):
         self.network([])
