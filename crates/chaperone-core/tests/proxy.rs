@@ -591,3 +591,60 @@ fn a_refused_client_message_says_why() {
         "dropped `tools/call` sent as a notification"
     );
 }
+
+#[test]
+fn a_call_the_gate_stops_says_why() {
+    let path = log("why");
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    let bob = r#"{"to":"bob@example.org"}"#;
+    // The reply, and whether it is marked as an error.
+    let mut stopped = |id, tool: &str, arguments: &str| {
+        let out = to_client(&g.from_client(&call(id, tool, arguments)));
+        let failed = out.contains(r#""isError":true"#);
+        (out, failed)
+    };
+    let long = format!(
+        r#"{{"to":"bob@example.org","text":"{}"}}"#,
+        "a".repeat(20_000)
+    );
+    for (id, tool, arguments, why, is_error) in [
+        (1, "unlisted", "{}", "policy denies `unlisted`", true),
+        (
+            2,
+            "preview",
+            "{}",
+            "dry run: `preview` was not executed",
+            false,
+        ),
+        (3, "send", bob, "`send` was not approved (after ", true),
+        (
+            4,
+            "send",
+            &long,
+            "`send` arguments are too large to show for approval",
+            true,
+        ),
+    ] {
+        let (out, failed) = stopped(id, tool, arguments);
+        assert!(out.contains(why), "{why}: {out}");
+        assert_eq!(failed, is_error, "{out}");
+    }
+    drop(g);
+    // Nobody is asked about what cannot be shown.
+    assert_eq!(answer.asked, 1);
+
+    // A counts file that cannot be read admits nothing, and says so.
+    let counts = log("why-counts");
+    fs::write(&counts, "damaged").unwrap();
+    let path = log("why-shared");
+    let mut g = gate(&path, &mut answer).shared_caps(counts.clone());
+    let out = to_client(&g.from_client(&call(1, "read", "{}")));
+    assert!(
+        out.contains("cannot count calls to `read`: the counts file is damaged"),
+        "{out}"
+    );
+}
