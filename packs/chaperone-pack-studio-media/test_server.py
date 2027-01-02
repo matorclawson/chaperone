@@ -358,6 +358,125 @@ class Media(Root):
         self.assertEqual(list(outside.iterdir()), [])
         self.assertEqual(self.sent, [])
 
+    def test_bad_arguments_are_refused_before_anything_is_sent(self):
+        (self.root / "a.png").write_bytes(b"png")
+        self.providers()
+        speech = {"speaker": "x", "model_id": "mist", "text": "hi"}
+        for name, args, why in (
+            ("elevenlabs_tts", {"voice_id": "../v", "text": "hi"}, "voice_id"),
+            ("rime_tts", dict(speech, speed_alpha=0), "speed_alpha"),
+            ("recraft_image_to_image",
+             {"image": "a.png", "prompt": "p", "strength": 1.5}, "strength"),
+            ("nanobanana_image", {"prompt": "p", "model": "gemini-3.1-pro"}, "model"),
+        ):
+            failed, text = self.tool(name, out="o.bin", **args)
+            self.assertTrue(failed, name)
+            self.assertIn(why, text, name)
+            self.assertFalse((self.root / "o.bin").exists(), name)
+        self.assertEqual(self.sent, [])
+
+    def test_an_input_that_is_not_a_file_or_is_too_large_is_refused(self):
+        os.mkfifo(self.root / "pipe.png")
+        (self.root / "big.png").write_bytes(b"12345")
+        self.providers()
+        with mock.patch.object(server, "MAX_INPUT", 4):
+            for image, why in (("pipe.png", "not a file"), ("big.png", "too large")):
+                failed, text = self.tool("recraft_vectorize", image=image, out="o.svg")
+                self.assertTrue(failed, image)
+                self.assertIn(why, text, image)
+        self.assertEqual(self.sent, [])
+
+    def test_speed_goes_to_other_rime_models_as_given(self):
+        self.providers(b"audio")
+        self.tool("rime_tts", speaker="x", model_id="mist", text="hi", speed_alpha=2, out="a.mp3")
+        body = json.loads(self.sent[0][3])
+        self.assertEqual(body["speedAlpha"], 2)
+        self.assertNotIn("timeScaleFactor", body)
+
+    def test_image_to_image_and_background_removal_upload_the_input(self):
+        (self.root / "a.png").write_bytes(b"png")
+        link = b'{"data":[{"url":"https://img.recraft.ai/x"}]}'
+        for name, endpoint, args in (
+            ("recraft_image_to_image", "imageToImage",
+             {"prompt": "a duck", "strength": 0.5, "style": "any", "random_seed": 7}),
+            ("recraft_remove_background", "removeBackground", {}),
+        ):
+            self.sent = []
+            self.providers(link, b"image")
+            failed, result = self.tool(name, image="a.png", out=f"{endpoint}.png", **args)
+            self.assertFalse(failed, result)
+            self.assertEqual(self.sent[0][1], f"{server.RECRAFT}/{endpoint}")
+            body = self.sent[0][3]
+            self.assertIn(b"\r\n\r\npng\r\n", body)
+            for field, value in args.items():
+                self.assertIn(f'name="{field}"\r\n\r\n{value}\r\n'.encode(), body)
+            self.assertEqual(result["input_sha256"], server.digest(b"png"))
+
+    def test_an_input_image_goes_to_gemini_with_its_type(self):
+        answer = (b'{"steps":[{"type":"model_output","content":'
+                  b'[{"type":"image","mime_type":"image/jpeg","data":"anBlZw=="}]}]}')
+        for number, (name, kind) in enumerate((("a.JPG", "image/jpeg"), ("b.webp", "image/webp"))):
+            (self.root / name).write_bytes(b"pixels")
+            self.sent = []
+            self.providers(answer)
+            failed, result = self.tool("nanobanana_image", prompt="p", image=name,
+                                       out=f"{number}.jpg")
+            self.assertFalse(failed, result)
+            part = json.loads(self.sent[0][3])["input"][1]
+            self.assertEqual(part, {"type": "image", "mime_type": kind, "data": "cGl4ZWxz"})
+            self.assertEqual(result["input_sha256"], server.digest(b"pixels"))
+
+    def test_an_alignment_that_does_not_finish_names_its_job(self):
+        (self.root / "a.mp3").write_bytes(b"audio")
+        running = b'{"job":{"status":"running"}}'
+        for answers, why in (
+            ([b'{"job":{"status":"rejected"}}'], "did not finish"),
+            ([running] * server.POLL_LIMIT, "still running"),
+        ):
+            self.sent = []
+            self.providers(b'{"id":"job1"}', *answers)
+            with mock.patch.object(server.time, "sleep"):
+                failed, text = self.tool("speechmatics_align", audio="a.mp3", out="a.json")
+            self.assertTrue(failed, why)
+            self.assertIn(why, text)
+            self.assertIn("job job1 was created", text)
+            self.assertEqual(len(self.sent), 1 + len(answers))
+            self.assertFalse((self.root / "a.json").exists())
+
+    def test_the_server_answers_the_protocol_and_skips_what_is_not_a_message(self):
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "ping"},
+            {"id": 3, "method": "tools/list"},
+            {"id": 4, "method": "resources/list"},
+        ]
+        lines = ["not json", "[1]"] + [json.dumps(message) for message in messages]
+        done = subprocess.run(
+            [sys.executable, "-B", str(HERE / "server.py")], input="\n".join(lines) + "\n",
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        replies = [json.loads(line) for line in done.stdout.splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4])
+        self.assertEqual(replies[0]["result"]["protocolVersion"], "2024-11-05")
+        self.assertEqual(replies[1]["result"], {})
+        self.assertEqual({tool["name"] for tool in replies[2]["result"]["tools"]},
+                         set(server.TOOLS))
+        self.assertEqual(replies[3]["error"]["code"], -32601)
+
+    def test_launcher_refuses_an_unknown_provider(self):
+        with self.assertRaisesRegex(SystemExit, "unknown provider nobody"):
+            launch.environment(["rime", "nobody"], {})
+
+    def test_launcher_starts_the_server_with_the_chosen_keys(self):
+        with mock.patch.object(launch.sys, "argv", ["launch.py", "rime"]), \
+                mock.patch.object(launch.os, "execve") as execve:
+            launch.main()
+        path, argv, env = execve.call_args.args
+        self.assertEqual((path, argv), (sys.executable,
+                                        [sys.executable, "-B", str(HERE / "server.py")]))
+        self.assertEqual([name for name in server.KEYS.values() if name in env], ["RIME_API_KEY"])
+
     def test_launcher_gives_only_the_named_providers_keys(self):
         security = self.root / "security"
         security.write_text("#!/bin/sh\necho from-keychain\n")
