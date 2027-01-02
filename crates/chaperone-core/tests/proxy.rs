@@ -448,3 +448,140 @@ fn a_permalink_passes_only_for_the_tool_that_lists_its_host() {
         assert_eq!(out.contains(url), passes, "{out}");
     }
 }
+
+fn logged(out: &[Send]) -> &str {
+    match out {
+        [Send::Log(line)] => line,
+        other => panic!("expected one log line, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_dropped_server_message_says_why() {
+    let path = log("server-reasons");
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    let long_id = format!(
+        r#"{{"jsonrpc":"2.0","id":"{}","method":"ping"}}"#,
+        "a ".repeat(129)
+    );
+    for (line, why) in [
+        ("nonsense", "dropped invalid JSON from the server"),
+        ("[]", "dropped invalid JSON from the server"),
+        (
+            r#"{"id":1,"result":{}}"#,
+            "dropped a server message that is not 2.0",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","result":{}}"#,
+            "dropped a server response with no id",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1}"#,
+            "dropped a malformed server response",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":1.5,"message":"x"}}"#,
+            "dropped a malformed server response",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            "dropped an unrequested server response",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"ping","result":{}}"#,
+            "dropped a server message: it is both a request and a response",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":7}"#,
+            "dropped a server message: its method is not a string",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            "dropped a server message: its id is not acceptable",
+        ),
+        (
+            long_id.as_str(),
+            "dropped a server message: its id is not acceptable",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"token=abc123","method":"ping"}"#,
+            "dropped a server message: its id is not acceptable",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"notifications/unknown"}"#,
+            "dropped a server message: its notification is not allowed",
+        ),
+    ] {
+        assert_eq!(logged(&g.from_server(line)), why, "{line}");
+    }
+
+    let ping = |id: usize| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+    for id in 0..MAX_PENDING {
+        assert!(matches!(g.from_server(&ping(id))[..], [Send::Client(_)]));
+    }
+    assert_eq!(
+        logged(&g.from_server(&ping(MAX_PENDING))),
+        "dropped a server message: too many pings are unanswered"
+    );
+}
+
+#[test]
+fn a_refused_client_message_says_why() {
+    let path = log("client-reasons");
+    let mut answer = Answer {
+        yes: false,
+        asked: 0,
+    };
+    let mut g = gate(&path, &mut answer);
+    assert!(forwarded(&g.from_client(
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#
+    )));
+    for (line, code, why) in [
+        ("nonsense", "-32700", "not one strict JSON object"),
+        (r#"{"id":{},"method":"ping"}"#, "-32600", "invalid id"),
+        (r#"{"id":1,"method":7}"#, "-32600", "invalid method"),
+        (
+            r#"{"id":9,"method":"ping"}"#,
+            "-32600",
+            "id is already in use",
+        ),
+        (
+            r#"{"id":1,"method":"unknown/method"}"#,
+            "-32601",
+            "method is not allowed through",
+        ),
+        (
+            r#"{"id":1,"method":"tools/call","params":{"name":""}}"#,
+            "-32602",
+            "tools/call needs a tool name",
+        ),
+        (
+            r#"{"id":1,"method":"tools/call","params":{"name":"read","arguments":[]}}"#,
+            "-32602",
+            "arguments must be an object",
+        ),
+    ] {
+        let out = g.from_client(line);
+        let reply = Json::parse(&to_client(&out)).unwrap();
+        let error = reply.get("error").unwrap();
+        assert_eq!(
+            error.get("code"),
+            Some(&Json::Number(code.into())),
+            "{line}: {out:?}"
+        );
+        let message = error.get("message").and_then(Json::as_str).unwrap();
+        assert!(message.contains(why), "{line}: {message}");
+    }
+    assert_eq!(
+        logged(&g.from_client(r#"{"id":1,"result":{}}"#)),
+        "dropped an unrequested client response"
+    );
+    assert_eq!(
+        logged(&g.from_client(r#"{"method":"tools/call"}"#)),
+        "dropped `tools/call` sent as a notification"
+    );
+}
