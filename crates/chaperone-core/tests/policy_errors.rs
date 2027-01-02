@@ -93,3 +93,76 @@ fn a_file_that_is_too_large_or_not_text_is_not_loaded() {
     assert_eq!(large_said, Err("policy line 0: file is too large".into()));
     assert_eq!(binary_said, Err("policy line 0: file is not UTF-8".into()));
 }
+
+#[test]
+fn a_badly_formed_line_is_named_with_its_number() {
+    for (line, why) in [
+        (
+            "\tdefault: deny",
+            "control characters and tabs are not allowed",
+        ),
+        ("default", "expected `key: value` or `key:`"),
+        ("a key: 1", "keys may use letters, digits and _ . - /"),
+        ("default:deny", "expected a space after `:`"),
+        (
+            "default: allow-write",
+            "default must be deny, read-only or confirm",
+        ),
+        (
+            "default: dry-run",
+            "default must be deny, read-only or confirm",
+        ),
+        ("colour: red", "unknown or malformed key `colour`"),
+        ("tools: t", "unknown or malformed key `tools`"),
+        ("version: 1", "duplicate key `version`"),
+        ("  mode: deny", "unexpected indentation, key or value"),
+    ] {
+        refused(
+            &format!("version: 1\n{line}\n"),
+            &format!("policy line 2: {why}"),
+        );
+    }
+    refused(
+        "version: 2\n",
+        "policy line 1: only `version: 1` is supported",
+    );
+}
+
+#[test]
+fn a_bad_tool_entry_is_named_with_its_line() {
+    for (tools, line, why) in [
+        ("    mode: deny\n", 3, "setting outside a tool"),
+        ("  t:\n    mode: allow\n", 4, "unknown mode `allow`"),
+        ("  t:\n  t:\n", 4, "duplicate tool `t`"),
+        (
+            "  t:\n      mode: deny\n",
+            4,
+            "unexpected indentation, key or value",
+        ),
+        (
+            "  t:\n    mode: confirm\n    approval_dir: /a\n",
+            3,
+            "tool `t` needs mode confirm, approval_signers and approval_dir together",
+        ),
+    ] {
+        refused(
+            &format!("version: 1\ntools:\n{tools}"),
+            &format!("policy line {line}: {why}"),
+        );
+    }
+}
+
+#[test]
+fn a_policy_that_is_missing_a_part_says_which() {
+    for (text, why) in [
+        ("default: deny\n", "missing `version: 1`"),
+        ("version: 1\nlimits:\n", "`limits:` is empty"),
+        ("version: 1\ntools:\n", "`tools:` is empty"),
+    ] {
+        refused(text, &format!("policy line 0: {why}"));
+    }
+    let gone = std::env::temp_dir().join(format!("chaperone-{}-no-policy", std::process::id()));
+    let why = Policy::load(&gone).map(drop).unwrap_err().to_string();
+    let said = format!("policy line 0: cannot read {}: ", gone.display());
+    assert!(why.starts_with(&said), "{why}");
+}
