@@ -647,4 +647,5 @@ fn a_call_the_gate_stops_says_why() {
         out.contains("cannot count calls to `read`: the counts file is damaged"),
         "{out}"
     );
+    assert!(out.contains(r#""isError":true"#), "{out}");
 }
